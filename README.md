@@ -14,11 +14,13 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plug
 
 - **`compact_now`:** compacts at a point the model knows is safe, e.g. right after finishing a todo. Works mid-turn.
 - **`context_status`:** real token usage against the session's actual context window, so the model stops guessing.
-- **Automatic safe-point compaction:** local models rarely call a tool like this on their own, so the plugin also compacts by itself the moment a todo item is marked done and the context is over 60% full. No model decision needed.
+- **Automatic safe-point compaction:** local models rarely call a tool like this on their own, so the plugin also compacts by itself the moment a todo item is marked done and the context is over 80% full. No model decision needed.
 - **Hides old tool output, keeps it recallable:** big tool results more than 4 steps old shrink to a short preview, in batches. `recall_output` brings any of them back word for word. No model call.
 - **Hides outdated file reads:** once a file is read again or rewritten, older copies are hidden, so the model doesn't work from code that is no longer there.
 - **Smaller reply reserve and file reads:** caps the reply reserve at 16k tokens (dsh's DeepSeek adapter defaults to 256k) and one `read` at 20,000 characters, with an `offset` hint to read on.
 - **Fixes the early trigger:** dsh's own compaction fires at ~33-45% on 128k local models. The plugin shrinks its reserve so it fires near 80% again.
+- **Shared KV pool aware:** when one local server pool is shared by several chats and subagents (llama.cpp `--kv-unified`), each chat gets a fair share of it and compacts against that, not the whole pool.
+- **Context meter:** replaces dsh's composer ring with one that shows the real window, and a popup of how the shared pool is split between running chats and subagents.
 - **No core changes:** built only on dsh's public compaction APIs.
 
 ```bash
@@ -148,6 +150,37 @@ The plugin lowers both to `summaryMaxTokens` (default 16,384) on the live engine
 so the trigger is back near 80% and the summary call still fits in the window. Values you set lower
 yourself are kept. If you turn this off, the plugin logs a one-time warning with a suggested value
 instead.
+
+**Shared KV pool** (needs an adapter that provides the `llmContextPools` service)
+
+Some local servers give all parallel requests one KV pool instead of a fixed slice each
+(llama.cpp `--parallel N --kv-unified`). Every chat then sees the whole pool as its window, but
+chats running at the same time fill it together, and when it overflows every running request fails.
+
+- The adapter only reports the fact: `ctx.provide('llmContextPools', { sharedPool(provider, model) })`
+  returns the pool size, or `undefined` when the model has no shared pool. Without that service
+  nothing changes.
+- Each chat's window is a max-min fair share: the pool minus what the other running chats on the
+  same model hold, each charged at most an even share (pool ÷ running chats). A big main chat next
+  to small subagents keeps most of the pool; a subagent that starts late still gets its even share,
+  and the big chat compacts to make room. Idle chats don't count.
+- Every running chat also keeps room for its reply or a compaction summary (the larger of
+  `maxOutputTokens` and `summaryMaxTokens`).
+- On a shared pool the plugin compacts at **any** step past 90% of that share, not only at safe
+  points: dsh's own trigger only knows the whole pool and would fire far too late.
+- `context_status` reports the share. Overflow errors still reach dsh's own overflow recovery if
+  the adapter maps them to `CONTEXT_WINDOW_EXCEEDED`.
+- Only chats inside one dsh process are counted (a separate `dsh` CLI run on the same server is not).
+
+**Context meter** (web)
+
+- A ring below the composer, styled like dsh's own, which it hides. Same numbers as dsh's meter,
+  except on a shared pool, where the window is this chat's share.
+- Click it for the breakdown (system prompt, tools, messages) and, on a shared pool, one bar and one
+  row per running chat and subagent: used tokens against its own window.
+- Turns amber when the pool has no room left for every running chat's next reply. A subagent
+  dispatched into such a pool also logs a warning.
+- Reads the read-only route `/smart-compaction/window?session=<id>`, behind dsh's own login check.
 
 ## How it works
 

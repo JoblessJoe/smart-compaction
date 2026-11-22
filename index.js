@@ -28,6 +28,7 @@ import { isMasked, MASK_DEFAULTS, maskResults, staleToolResults } from './mask.j
 import { capReadText, supersededReads } from './reads.js'
 import { describeAssembly, trimAssembly } from './prompt-trim.js'
 import { recallToolOutput } from './recall.js'
+import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
 
 export const name = 'tool-compact-now'
 // `compaction` deliberately NOT in `inject`: that would make this plugin's
@@ -58,9 +59,9 @@ const DESCRIPTION =
  * `compact_now` tool and the automatic safe-point trigger.
  * @returns {Promise<{ compacted: false } | { compacted: true, shadowedCount: number, shadowedTokenCount: number }>}
  */
-async function compactAgent(ctx, compaction, agent, signal) {
+async function compactAgent(ctx, compaction, agent, signal, window) {
   const session = agent.session
-  const range = selectCompactableRange(session, toolPairingBalancedBefore, retainFor(ctx, compaction, session))
+  const range = selectCompactableRange(session, toolPairingBalancedBefore, retainFor(ctx, compaction, session, window))
   if (range === null) return { compacted: false }
   return compactRange(compaction, agent, range, signal)
 }
@@ -78,11 +79,12 @@ function compactionFor(ctx, agent) {
  * Verbatim tail to keep when compacting: the engine's own `retainRatio` (core
  * default 0.16) of the window, priced by the token meter, like core's own
  * selection. Empty (= keep only the last node) when anything is unknown.
+ * `window` overrides the reported window (a chat's share of a shared pool).
  */
-function retainFor(ctx, compaction, session) {
+function retainFor(ctx, compaction, session, sharedWindow) {
   try {
     const meter = ctx.get('tokenMeter')
-    const window = ctx.get('sessionProjections')?.stateOf(session, 'contextPressure')?.contextWindow
+    const window = sharedWindow ?? ctx.get('sessionProjections')?.stateOf(session, 'contextPressure')?.contextWindow
     if (!meter || !window) return {}
     const ratio = typeof compaction?.config?.retainRatio === 'number' ? compaction.config.retainRatio : 0.16
     const retainTokens = typeof compaction?.config?.retainTokens === 'number'
@@ -122,6 +124,107 @@ function usageOf(ctx, session) {
  *   - `prompt`: `{ report, dropSections, sections, maxSectionChars, maxContextChars }`.
  */
 export function apply(ctx, config = {}) {
+  // --- 0. shared KV pool (see shared-pool.js) -----------------------------
+  // Every chat and subagent in this process, by session id, and whether it is
+  // running. WeakRef: a closed chat's session can still be garbage-collected.
+  const chats = new Map()
+  ctx.on('agent/status', ({ status, agent }, next) => {
+    const id = agent?.session?.id
+    if (id) {
+      const fresh = !chats.has(id)
+      chats.set(id, { ref: new WeakRef(agent), busy: status !== 'idle' })
+      // A subagent just got dispatched: warn when the pool has no room for it.
+      if (fresh && status !== 'idle' && (agent.session.header?.delegationDepth ?? 0) > 0) {
+        poolShare(agent.session).then(share => {
+          if (!share) return
+          const running = share.chats.filter(c => c.busy && c.provider === share.target.provider && c.model === share.target.model)
+          const { tight, freeTokens } = poolPressure(share.pool, running, share.reserve)
+          if (tight) warn(`smart-compaction: subagent dispatched into a tight shared KV pool (${freeTokens} of ${share.pool} tokens free, ${running.length} running); the bigger chats will compact to make room`)
+        }).catch(() => {})
+      }
+    }
+    return next?.()
+  })
+  const liveChats = () => {
+    const out = []
+    for (const [id, chat] of chats) {
+      const agent = chat.ref.deref()
+      if (agent) out.push({ id, agent, busy: chat.busy })
+      else chats.delete(id)
+    }
+    return out
+  }
+  const routeOf = session => session.requestContext?.()
+  // Room each running chat keeps free on a shared pool: its reply, or a compaction summary.
+  const poolReserve = Math.max(
+    config.maxOutputTokens === false ? DEFAULT_MAX_OUTPUT_TOKENS : config.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+    config.summaryMaxTokens === false ? DEFAULT_SUMMARY_MAX_TOKENS : config.summaryMaxTokens ?? DEFAULT_SUMMARY_MAX_TOKENS,
+  )
+
+  /** This chat's share of a shared KV pool, or undefined when its model has none. */
+  async function poolShare(session) {
+    const target = routeOf(session)
+    const pools = ctx.get('llmContextPools')
+    if (!target || typeof pools?.sharedPool !== 'function') return undefined
+    const pool = await pools.sharedPool(target.provider, target.model).catch(() => undefined)
+    if (!pool) return undefined
+    const others = liveChats().map(({ id, agent, busy }) => ({
+      id, busy, ...routeOf(agent.session), usedTokens: usageOf(ctx, agent.session).usedTokens,
+    }))
+    return { ...sharedWindow(pool, session.id, others, target, poolReserve), reserve: poolReserve, chats: others, target }
+  }
+
+  /**
+   * Everyone on this chat's pool for the meter's split view: this chat plus
+   * every running chat on the same model, each with its own fair window.
+   */
+  function poolChats(share, selfId) {
+    const sameModel = share.chats.filter(c => c.provider === share.target.provider && c.model === share.target.model)
+    // The viewer always shows up, idle or not (without changing anyone's budget).
+    const viewerParent = chats.get(selfId)?.ref.deref()?.session.header?.parentSession
+    return sameModel.filter(c => c.busy || c.id === selfId).map(c => {
+      const header = chats.get(c.id)?.ref.deref()?.session.header ?? {}
+      const depth = header.delegationDepth ?? 0
+      return {
+        self: c.id === selfId,
+        label: depth > 0 ? (header.agentPreset ?? 'subagent')
+          : c.id === selfId ? 'this chat' : c.id === viewerParent ? 'main chat' : 'other chat',
+        depth,
+        usedTokens: c.usedTokens ?? 0,
+        contextWindow: sharedWindow(share.pool, c.id, sameModel, share.target, share.reserve).contextWindow,
+      }
+    }).sort((a, b) => Number(b.self) - Number(a.self) || a.depth - b.depth || b.usedTokens - a.usedTokens)
+  }
+
+  // Read-only route for the composer meter (client.js): this chat's usage
+  // against its real window. Only on profiles with a web server.
+  ctx.inject(['webServer'], web => web.effect(() => web.webServer.register({
+    kind: 'exact',
+    path: '/smart-compaction/window',
+    handler: async (req, res) => {
+      // Same login check as dsh's own routes; no connection service = refuse.
+      const rejection = ctx.get('connection')?.requestRejection?.(req) ?? (ctx.get('connection') ? undefined : 403)
+      if (rejection) {
+        res.writeHead(rejection)
+        res.end()
+        return
+      }
+      let body = {}
+      try {
+        const id = new URL(req.url || '/', 'http://localhost').searchParams.get('session')
+        const agent = id ? chats.get(id)?.ref.deref() : undefined
+        if (agent) {
+          const share = await poolShare(agent.session)
+          body = { ...withWindow(usageOf(ctx, agent.session), share?.contextWindow), ...share && { pool: share.pool, others: share.others, othersTokens: share.othersTokens, fairShare: share.fairShare, chats: poolChats(share, id), ...poolPressure(share.pool, poolChats(share, id), share.reserve) } }
+        }
+      } catch {
+        body = {}
+      }
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end(JSON.stringify(body))
+    },
+  })))
+
   ctx.tools.register(defineTool({
     name: 'compact_now',
     description: DESCRIPTION,
@@ -181,10 +284,7 @@ export function apply(ctx, config = {}) {
       if (!exec.agent) {
         throw new Error('context_status requires an owning agent session')
       }
-      const projections = ctx.get('sessionProjections')
-      if (!projections) return { available: false }
-      const state = projections.stateOf(exec.agent.session, 'contextPressure')
-      return summarizeContextUsage(state)
+      return withWindow(usageOf(ctx, exec.agent.session), (await poolShare(exec.agent.session))?.contextWindow)
     },
   }))
 
@@ -417,17 +517,27 @@ export function apply(ctx, config = {}) {
       warn(`smart-compaction: pre-step housekeeping failed: ${error instanceof Error ? error.message : String(error)}`)
     }
 
-    if (safeRatio === false || !atSafePoint.has(agent)) return next()
+    // Safe point: compact past safeRatio. On a shared KV pool also compact at
+    // ANY step past the backstop ratio of this chat's share — core's own
+    // trigger only knows the whole pool and would fire far too late.
+    const safe = safeRatio !== false && atSafePoint.has(agent)
     atSafePoint.delete(agent)
     if (!compaction) return next()
     try {
-      if (!overSafePointRatio(usageOf(ctx, agent.session), safeRatio)) return next()
+      const share = await poolShare(agent.session)
+      const ratio = safe ? safeRatio : share ? SHARED_BACKSTOP_RATIO : undefined
+      if (ratio === undefined) return next()
+      const window = share?.contextWindow
+      // On a shared pool, the reply/summary room comes out of this chat's window too.
+      const budget = share ? Math.max(1, window - share.reserve) : undefined
+      const usage = () => withWindow(usageOf(ctx, agent.session), budget)
+      if (!overSafePointRatio(usage(), ratio)) return next()
       // Mask only here, at the compaction moment: the summary rewrites the
       // whole range anyway, so the marginal cache cost of masking is ~0.
-      maskStale(agent, contextWindow, true)
-      const usage = usageOf(ctx, agent.session)
-      if (!overSafePointRatio(usage, safeRatio)) return next()
-      await compactAgent(ctx, compaction, agent, signal)
+      maskStale(agent, window ?? contextWindow, true)
+      if (!overSafePointRatio(usage(), ratio)) return next()
+      if (share) info(`smart-compaction: shared KV pool ${share.pool}, ${share.others} other running chat(s) hold ~${share.othersTokens} tokens; compacting against ${budget}`)
+      await compactAgent(ctx, compaction, agent, signal, budget)
     } catch (error) {
       // Never break the turn: core's own pressure trigger is still the backstop.
       warn(`smart-compaction: safe-point compaction failed: ${error instanceof Error ? error.message : String(error)}`)
