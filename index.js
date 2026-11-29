@@ -15,6 +15,9 @@
  * @module dsh-compact-now
  */
 
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { freezeMessage } from '@deepseek-ai/dsh-llm'
@@ -25,7 +28,7 @@ import { completedCount, DEFAULT_SAFE_POINT_RATIO, finishedStep, overSafePointRa
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
 import { isMasked, MASK_DEFAULTS, maskResults, staleToolResults } from './mask.js'
-import { capReadText, supersededReads } from './reads.js'
+import { capBashText, capReadText, supersededReads } from './reads.js'
 import { describeAssembly, trimAssembly } from './prompt-trim.js'
 import { recallToolOutput } from './recall.js'
 import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
@@ -120,7 +123,7 @@ function usageOf(ctx, session) {
  *   - `mask`: batched masking of stale tool output and outdated file reads;
  *     `false` turns it off.
  *   - `maxOutputTokens`: cap on each request's reply reserve; `false` = off. Default 16384.
- *   - `readMaxChars`: cap on one `read` result; `false` = off. Default 20000.
+ *   - `readMaxChars`: cap on one `read` or `bash` result; `false` = off. Default 4000.
  *   - `prompt`: `{ report, dropSections, sections, maxSectionChars, maxContextChars }`.
  */
 export function apply(ctx, config = {}) {
@@ -430,12 +433,21 @@ export function apply(ctx, config = {}) {
   if (readMaxChars !== false) {
     ctx.on('tools/post-execute', async (exec, result, next) => {
       const decision = await next()
-      if (exec.name !== 'read' || result.isError || decision?.kind !== 'accept' || decision.value !== undefined) {
+      const isBash = exec.name === 'bash' || exec.name === 'job_output'
+      if ((exec.name !== 'read' && !isBash) || decision?.kind !== 'accept' || decision.value !== undefined) {
         return decision
       }
+      if (!isBash && result.isError) return decision
       const content = decision.content ?? result.content
       const text = content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
-      const capped = capReadText(text, readMaxChars)
+      let capped
+      if (isBash) {
+        if (text.length <= readMaxChars) return decision
+        const fullPath = saveFullOutput(exec.callId, text)
+        capped = capBashText(text, readMaxChars, fullPath)
+      } else {
+        capped = capReadText(text, readMaxChars)
+      }
       if (capped === undefined) return decision
       return { ...decision, content: [{ type: 'text', text: capped }, ...content.filter(b => b?.type !== 'text')] }
     })
@@ -548,8 +560,8 @@ export function apply(ctx, config = {}) {
 
 /** Reply reserve per request. Room for reasoning plus a large edit, far below 256k. */
 const DEFAULT_MAX_OUTPUT_TOKENS = 16_384
-/** Read cap in characters (~5k tokens), vs dsh's own 51,200 bytes. */
-const DEFAULT_READ_MAX_CHARS = 20_000
+/** Cap in characters (~1k tokens) for one `read` or `bash` result, vs dsh's own 51,200 bytes. */
+const DEFAULT_READ_MAX_CHARS = 4_000
 
 const RECALL_DESCRIPTION =
   'Get back the full original text of an older tool output that was hidden to save context. '
@@ -583,4 +595,17 @@ function renderContextStatus(value) {
   const note = value.estimated ? ' (estimated — no confirmed usage sample yet)' : ''
   return `~${value.usedTokens.toLocaleString()} / ${value.contextWindow.toLocaleString()} tokens `
     + `used (${value.percentUsed}%)${note}.`
+}
+
+/** Save an uncapped bash output so the model can grep it later; undefined if the write fails. */
+function saveFullOutput(callId, text) {
+  try {
+    const dir = join(tmpdir(), 'smart-compaction-output')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, `${String(callId).replace(/[^\w.-]/g, '_')}.txt`)
+    writeFileSync(file, text)
+    return file
+  } catch {
+    return undefined
+  }
 }

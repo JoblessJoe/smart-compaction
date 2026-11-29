@@ -120,7 +120,7 @@ context, and hiding old output works about as well as a summary at half the cost
   same room. dsh's DeepSeek adapter reserves 256,000 by default. The plugin caps it per request and
   never raises a lower value you already set.
 
-**Read cap** (`readMaxChars`, default 20,000)
+**Read + bash cap** (`readMaxChars`, default 4,000; also caps `bash`/`job_output`: head+tail kept, full text saved under `$TMPDIR/smart-compaction-output/`)
 
 - dsh's `read` returns up to 51,200 bytes (~13k tokens). The plugin cuts longer results at a line
   boundary and ends them with `Use offset=N to continue.`, so nothing is lost: the file is on disk.
@@ -304,7 +304,7 @@ All optional, in your profile's `cordis.patch.yml`:
       batchRatio: 0.1          # hide in one batch once stale output is this share of the window
       dedupeReads: true        # also hide outdated file reads
     maxOutputTokens: 16384     # reply reserve per request; false = leave as is
-    readMaxChars: 20000        # cap one read result; false = dsh's own 51,200 bytes
+    readMaxChars: 4000         # cap one read/bash result; false = dsh's own 51,200 bytes
     prompt:                    # nothing is cut unless set
       report: true             # log section/context sizes once
       dropSections: []         # section names to remove

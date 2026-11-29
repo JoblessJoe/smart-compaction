@@ -450,3 +450,16 @@ main().catch((error) => {
   console.error(error)
   process.exitCode = 1
 })
+
+// bash cap: head + tail kept, middle cut, pointer to saved file
+{
+  const { capBashText } = await import('./reads.js')
+  const text = Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n') + '\nERROR: boom exit 1'
+  const out = capBashText(text, 4000, '/tmp/x.txt')
+  assert.ok(out.length < 4300, `capped size ${out.length}`)
+  assert.ok(out.startsWith('line 0\n'), 'head kept')
+  assert.ok(out.endsWith('ERROR: boom exit 1'), 'tail (error) kept')
+  assert.match(out, /Full output saved to \/tmp\/x\.txt/)
+  assert.equal(capBashText('short', 4000), undefined, 'fits: untouched')
+  console.log('bash cap ok')
+}

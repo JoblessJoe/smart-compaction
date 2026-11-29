@@ -121,3 +121,26 @@ export function supersededReads(session, { minChars, readTool = 'read', writeToo
   }
   return found.reverse()
 }
+
+/**
+ * Cap one `bash` result: keep the head and the tail (errors and exit codes
+ * land at the end), drop the middle. `fullPath` is where the untouched text
+ * was saved so the model can grep/read it instead of re-running the command.
+ * Returns `undefined` when the text already fits.
+ * @param {string} text @param {number} maxChars @param {string} [fullPath]
+ */
+export function capBashText(text, maxChars, fullPath) {
+  if (text.length <= maxChars) return undefined
+  const headSize = Math.floor(maxChars * 0.6)
+  const tailSize = maxChars - headSize
+  let head = text.slice(0, headSize)
+  let tail = text.slice(-tailSize)
+  // line-align so no half lines reach the model
+  if (head.lastIndexOf('\n') > headSize / 2) head = head.slice(0, head.lastIndexOf('\n'))
+  if (tail.indexOf('\n') !== -1 && tail.indexOf('\n') < tailSize / 2) tail = tail.slice(tail.indexOf('\n') + 1)
+  const dropped = text.length - head.length - tail.length
+  const where = fullPath
+    ? `Full output saved to ${fullPath} — grep it or read it with offset/limit; don't re-run the command.`
+    : 'Narrow the command (grep, head, a smaller range) to see the middle.'
+  return `${head}\n\n[… smart-compaction cut ${dropped} chars from the middle of this output. ${where}]\n\n${tail}`
+}
