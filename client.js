@@ -18,10 +18,22 @@ window.__ModuleLoader__.load({
 
     const React = require('react');
     const h = React.createElement;
-    const primitives = require('@deepseek-ai/dsh-client-ui-primitives');
-    const Tooltip = primitives.Tooltip;
-    const useAnchoredPosition = primitives.useAnchoredPosition;
-    const useDismissOnOutsidePointer = primitives.useDismissOnOutsidePointer;
+    // dsh >= 0.2.2 removed useAnchoredPosition; guard every primitive so a missing one never blanks the meter.
+    let primitives = {};
+    try { primitives = require('@deepseek-ai/dsh-client-ui-primitives') || {}; } catch (e) { /* use fallbacks */ }
+    const Tooltip = primitives.Tooltip || ((p) => p.children);
+    const useDismissOnOutsidePointer = primitives.useDismissOnOutsidePointer || (() => {});
+    // ponytail: fallback anchors once on open (no reflow tracking); upgrade to CSS anchor positioning if needed.
+    const useAnchoredPosition = primitives.useAnchoredPosition || (({ open, anchorRef }) => {
+      const [pos, setPos] = React.useState(null);
+      React.useLayoutEffect(() => {
+        const el = anchorRef.current;
+        if (!open || !el) { setPos(null); return; }
+        const b = el.getBoundingClientRect();
+        setPos({ left: Math.max(12, Math.min(b.left, window.innerWidth - 308)), bottom: window.innerHeight - b.top + 8 });
+      }, [open]);
+      return pos;
+    });
     let createPortal = null;
     try { createPortal = require('react-dom').createPortal; } catch (e) { /* falls back to inline panel */ }
 
@@ -32,9 +44,9 @@ window.__ModuleLoader__.load({
     // Styles copied from dsh's own ContextMeter.module.css so both look alike.
     // ponytail: hides the built-in meter by its markup (direct dock child whose
     // button opens a dialog and holds the ring svg, not a stats pill or ours);
-    // a dsh UI change can break this selector — then both meters show, nothing worse.
+    // the rule only applies while ours renders (html[data-sc-ready]), so a failure leaves dsh's meter visible.
     const CSS = [
-      '[data-composer-dock] > span:not([data-composer-stat]):not(.sc-meter):has(> button[aria-haspopup="dialog"] > svg){display:none}',
+      'html[data-sc-ready] [data-composer-dock] > span:not([data-composer-stat]):not(.sc-meter):has(> button[aria-haspopup="dialog"] > svg){display:none}',
       '.sc-meter{display:inline-flex;flex:none}',
       '.sc-trigger{display:inline-flex;align-items:center;gap:6px;flex:none;padding:1px 8px;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);font-family:inherit;font-size:var(--dsh-content-font-size-secondary,13px);font-variant-numeric:tabular-nums;line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px));white-space:nowrap;cursor:pointer}',
       '.sc-trigger[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
@@ -148,6 +160,12 @@ window.__ModuleLoader__.load({
         document.addEventListener('keydown', onKey);
         return () => document.removeEventListener('keydown', onKey);
       }, [open]);
+      // Hide dsh's built-in meter only while ours is actually showing (fail-open).
+      React.useEffect(() => {
+        if (!available) return undefined;
+        document.documentElement.setAttribute('data-sc-ready', '');
+        return () => document.documentElement.removeAttribute('data-sc-ready');
+      }, [available]);
       if (!available) return null;
 
       const percent = Math.min(100, Math.round(used / window * 100));
