@@ -17,7 +17,7 @@ import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSu
 import { originalToolResult, recallToolOutput } from './recall.js'
 import { compactRange } from './compact.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
-import { contextStatusAction, rehydrationHint } from './index.js'
+import { contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS } from './index.js'
 
 /**
  * A tiny append-only session double: events by seq, a surface of seqs, and
@@ -683,6 +683,22 @@ async function main() {
     assert.match(rehydrationHint(['1', '3']), /1, 3/, 'hint lists the ids')
     assert.match(rehydrationHint([]), /Nothing masked yet/, 'clean text when empty')
     assert.match(rehydrationHint(undefined), /Nothing masked yet/, 'clean text when undefined')
+  }
+
+  console.log('curate: per-call id cap splits overflow out...')
+  {
+    const ids = Array.from({ length: CURATE_MAX_IDS + 5 }, (_, i) => String(i + 1))
+    const { ids: kept, overflow } = splitCurateIds(ids)
+    assert.equal(kept.length, CURATE_MAX_IDS, 'first CURATE_MAX_IDS kept')
+    assert.deepEqual(kept, ids.slice(0, CURATE_MAX_IDS))
+    assert.equal(overflow.length, 5, '5 overflow')
+    assert.deepEqual(overflow, ids.slice(CURATE_MAX_IDS))
+    // At the limit: nothing overflows.
+    assert.deepEqual(splitCurateIds(ids.slice(0, CURATE_MAX_IDS)), { ids: ids.slice(0, CURATE_MAX_IDS), overflow: [] })
+    // Fewer than the limit, empty, and non-array all pass through untouched.
+    assert.deepEqual(splitCurateIds(['1', '2']), { ids: ['1', '2'], overflow: [] })
+    assert.deepEqual(splitCurateIds([]), { ids: [], overflow: [] })
+    assert.deepEqual(splitCurateIds(undefined), { ids: [], overflow: [] })
   }
 
   console.log('reads: range parse and line-boundary cap...')

@@ -370,8 +370,10 @@ export function apply(ctx, config = {}) {
       ids: {
         type: 'array',
         required: true,
+        minItems: 1,
+        maxItems: CURATE_MAX_IDS,
         items: { type: 'string' },
-        description: 'Recall ids to drop now — the numbers from the "[smart-compaction: … Call recall_output with id \\"N\\" …]" markers already visible in context.',
+        description: `Recall ids to drop now — the numbers from the "[smart-compaction: … Call recall_output with id \\"N\\" …]" markers already visible in context (at most ${CURATE_MAX_IDS} per call).`,
       },
     },
     output: {
@@ -550,7 +552,13 @@ export function apply(ctx, config = {}) {
     const estimate = typeof meter?.estimateMessage === 'function'
       ? m => meter.estimateMessage(m)
       : m => Math.ceil(textChars(m?.content) / 4)
-    const { found, skipped } = curateCandidates(session, args?.ids, { minChars: mask.minChars })
+    // Cap the ids processed per call (see splitCurateIds): an oversized batch
+    // is almost always a misread of the markers and would free a large span in
+    // one cache break. The overflow is reported, not silently dropped.
+    const { ids, overflow } = splitCurateIds(args?.ids)
+    const skipped = overflow.map(id => ({ id: String(id), reason: `over the per-call limit of ${CURATE_MAX_IDS}; call curate again with the remaining ids` }))
+    const { found, skipped: skippedFound } = curateCandidates(session, ids, { minChars: mask.minChars })
+    skipped.push(...skippedFound)
 
     // Batch gate: only pay a cache break when what we free is worth it. The
     // gate is a TOKEN comparison (batch = batchRatio × window, in tokens), so
@@ -739,6 +747,8 @@ export function apply(ctx, config = {}) {
 const DEFAULT_MAX_OUTPUT_TOKENS = 16_384
 /** Cap in characters (~1k tokens) for one `read` or `bash` result, vs dsh's own 51,200 bytes. */
 const DEFAULT_BASH_MAX_CHARS = 4_000
+/** Max recall ids a single `curate` call will process; extras are reported, not silently dropped. */
+export const CURATE_MAX_IDS = 20
 
 const RECALL_DESCRIPTION =
   'Get back the full original text of an older tool output that was hidden to save context. '
@@ -866,6 +876,19 @@ export function rehydrationHint(recallIds) {
     return 'Nothing masked yet — no recall ids available.'
   }
   return `Recall ids still available via recall_output (oldest first): ${recallIds.join(', ')}.`
+}
+
+/**
+ * Split a `curate` call's id list at the per-call limit. The first
+ * `CURATE_MAX_IDS` ids are the ones to process; anything beyond is returned as
+ * `overflow` so the caller can report it instead of silently dropping it. A
+ * non-array (or empty) input yields two empty lists.
+ * @param {unknown} ids
+ * @returns {{ ids: unknown[], overflow: unknown[] }}
+ */
+export function splitCurateIds(ids) {
+  const all = Array.isArray(ids) ? ids : []
+  return { ids: all.slice(0, CURATE_MAX_IDS), overflow: all.slice(CURATE_MAX_IDS) }
 }
 
 /** One-line, phone-friendly curate result. */
