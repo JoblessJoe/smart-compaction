@@ -17,7 +17,7 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plug
 - **Automatic safe-point compaction:** local models rarely call a tool like this on their own, so the plugin also compacts by itself the moment a todo item is marked done and the context is over 80% full. No model decision needed.
 - **Hides old tool output, keeps it recallable:** big tool results more than 4 steps old shrink to a short preview, in batches. `recall_output` brings any of them back word for word. No model call.
 - **Hides outdated file reads:** once a file is read again or rewritten, older copies are hidden, so the model doesn't work from code that is no longer there.
-- **Smaller reply reserve and file reads:** caps the reply reserve at 16k tokens (dsh's DeepSeek adapter defaults to 256k) and one `read` at 20,000 characters, with an `offset` hint to read on.
+- **Smaller reply reserve and file reads:** caps the reply reserve at 16k tokens (dsh's DeepSeek adapter defaults to 256k) and one `read` at 4,000 characters, with an `offset` hint to read on.
 - **Fixes the early trigger:** dsh's own compaction fires at ~33-45% on 128k local models. The plugin shrinks its reserve so it fires near 80% again.
 - **Shared KV pool aware:** when one local server pool is shared by several chats and subagents (llama.cpp `--kv-unified`), each chat gets a fair share of it and compacts against that, not the whole pool.
 - **Context meter:** replaces dsh's composer ring with one that shows the real window, and a popup of how the shared pool is split between running chats and subagents.
