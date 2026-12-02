@@ -408,6 +408,18 @@ export function apply(ctx, config = {}) {
   if (readMaxChars !== false && !(Number.isInteger(readMaxChars) && readMaxChars >= 1000)) {
     throw new Error(`smart-compaction: readMaxChars must be an integer >= 1000, or false (got ${readMaxChars})`)
   }
+  // T8: bash cap mode. "head-tail" (default) keeps head + tail; "errors" keeps
+  // error lines + the last N (falling back to head-tail when that is smaller).
+  const bashCap = config.bashCap ?? 'head-tail'
+  if (bashCap !== 'head-tail' && bashCap !== 'errors') {
+    throw new Error(`smart-compaction: bashCap must be "head-tail" or "errors" (got ${bashCap})`)
+  }
+  let bashCapPatterns
+  if (config.bashCapPatterns !== undefined) {
+    if (config.bashCapPatterns instanceof RegExp) bashCapPatterns = config.bashCapPatterns
+    else if (typeof config.bashCapPatterns === 'string') bashCapPatterns = new RegExp(config.bashCapPatterns, 'i')
+    else throw new Error(`smart-compaction: bashCapPatterns must be a string or RegExp (got ${typeof config.bashCapPatterns})`)
+  }
   const prompt = { report: true, ...(config.prompt ?? {}) }
   // T7: steer the compaction summary by injecting a conditional guidance
   // section into the system prompt. Default on; `false` disables; a string
@@ -585,7 +597,10 @@ export function apply(ctx, config = {}) {
       if (isBash) {
         if (text.length <= readMaxChars) return decision
         const fullPath = saveFullOutput(exec.callId, text)
-        capped = capBashText(text, readMaxChars, fullPath)
+        capped = capBashText(text, readMaxChars, fullPath, {
+          mode: bashCap,
+          ...(bashCapPatterns !== undefined ? { patterns: bashCapPatterns } : {}),
+        })
       } else {
         capped = capReadText(text, readMaxChars)
       }

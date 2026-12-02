@@ -731,13 +731,49 @@ main().catch((error) => {
 
 // bash cap: head + tail kept, middle cut, pointer to saved file
 {
-  const { capBashText } = await import('./reads.js')
+  const { BASH_ERROR_TAIL_LINES, BASH_ERROR_LINE_PATTERN, capBashText } = await import('./reads.js')
   const text = Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n') + '\nERROR: boom exit 1'
   const out = capBashText(text, 4000, '/tmp/x.txt')
   assert.ok(out.length < 4300, `capped size ${out.length}`)
   assert.ok(out.startsWith('line 0\n'), 'head kept')
   assert.ok(out.endsWith('ERROR: boom exit 1'), 'tail (error) kept')
-  assert.match(out, /Full output saved to \/tmp\/x\.txt/)
+  // T8: explicit full-log override — marker names the path and how to page it.
+  assert.match(out, /Full output \(\d+ chars\) saved to \/tmp\/x\.txt/)
+  assert.match(out, /read it \(with offset to page\) or grep it/)
   assert.equal(capBashText('short', 4000), undefined, 'fits: untouched')
-  console.log('bash cap ok')
+
+  // T8 errors mode: a mostly-noise log with error lines in the MIDDLE (far from
+  // the tail). Errors-only is much smaller than head-tail, so it is chosen;
+  // error lines + last N kept, everything else dropped.
+  const top = Array.from({ length: 1500 }, (_, i) => `info line ${i}`).join('\n')
+  const bottom = Array.from({ length: 1500 }, (_, i) => `info line ${1500 + i}`).join('\n')
+  const errLog = `${top}\nFATAL: crash at step 3\nTraceback (most recent call last):\n  File x\n${bottom}\nline tail1\nline tail2`
+  const errOut = capBashText(errLog, 4000, '/tmp/e.txt', { mode: 'errors' })
+  assert.ok(errOut.length < 4000, `errors-only is small (${errOut.length})`)
+  assert.ok(errOut.includes('FATAL: crash at step 3'), 'middle error line kept')
+  assert.ok(errOut.includes('Traceback (most recent call last):'), 'traceback line kept')
+  assert.ok(errOut.includes('line tail2'), 'last-N tail kept')
+  assert.ok(!errOut.includes('info line 10'), 'head noise dropped')
+  assert.ok(!errOut.includes('info line 2000'), 'middle noise dropped')
+  assert.match(errOut, /kept \d+ of \d+ lines/, 'errors marker explains what was kept')
+
+  // T8 errors mode fallback: a log that is almost entirely errors — errors-only
+  // would be (nearly) the whole thing, bigger than head-tail, so fall back.
+  const allErr = Array.from({ length: 3000 }, (_, i) => `ERROR thing ${i}`).join('\n')
+  const fb = capBashText(allErr, 4000, '/tmp/f.txt', { mode: 'errors' })
+  assert.ok(fb.length < 4300, `fell back to head-tail (${fb.length})`)
+  assert.match(fb, /cut \d+ chars from the middle/, 'head-tail marker when falling back')
+
+  // T8: custom patterns override the default error-line match. The middle
+  // error line is no longer matched (and is not in the tail), so it is dropped.
+  const custom = capBashText(errLog, 4000, '/tmp/c.txt', { mode: 'errors', patterns: /WATERMARK/i })
+  assert.ok(custom !== undefined)
+  assert.ok(!custom.includes('FATAL: crash at step 3'), 'unmatched middle line dropped under custom pattern')
+  assert.ok(custom.includes('line tail2'), 'tail still kept under custom pattern')
+
+  // Default pattern is case-insensitive and exported for reuse.
+  assert.equal(BASH_ERROR_LINE_PATTERN.test('a fatal blow'), true, 'default matches fatal')
+  assert.equal(BASH_ERROR_LINE_PATTERN.test('all good'), false, 'default skips clean lines')
+  assert.equal(BASH_ERROR_TAIL_LINES, 50, 'default tail line count')
+  console.log('bash cap ok (head-tail + errors)')
 }
