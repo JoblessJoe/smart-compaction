@@ -624,19 +624,18 @@ export function apply(ctx, config = {}) {
   if (bashMaxChars !== false) {
     ctx.on('tools/post-execute', async (exec, result, next) => {
       const decision = await next()
-      const isBash = exec.name === 'bash' || exec.name === 'job_output'
-      if (!isBash || decision?.kind !== 'accept' || decision.value !== undefined) return decision
-      if (result.isError) return decision
-      const content = decision.content ?? result.content
-      const text = content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
-      if (text.length <= bashMaxChars) return decision
-      const fullPath = saveFullOutput(exec.callId, text)
-      const capped = capBashText(text, bashMaxChars, fullPath, {
-        mode: bashCap,
-        ...(bashCapPatterns !== undefined ? { patterns: bashCapPatterns } : {}),
-      })
-      if (capped === undefined) return decision
-      return { ...decision, content: [{ type: 'text', text: capped }, ...content.filter(b => b?.type !== 'text')] }
+      // The cap must never break the session: capBashDecision is written not to
+      // throw, and this try/catch is the backstop for anything it misses, so a
+      // bad result shape passes the decision through untouched.
+      try {
+        return capBashDecision(exec, result, decision, {
+          maxChars: bashMaxChars,
+          mode: bashCap,
+          ...(bashCapPatterns !== undefined ? { patterns: bashCapPatterns } : {}),
+        })
+      } catch {
+        return decision
+      }
     })
   }
 
@@ -906,6 +905,34 @@ export function rehydrationHint(recallIds) {
     return 'Nothing masked yet — no recall ids available.'
   }
   return `Recall ids still available via recall_output (oldest first): ${recallIds.join(', ')}.`
+}
+
+/**
+ * The pure half of the bash-cap hook: decide whether `decision` (an accepted
+ * bash/job_output result) should be capped, and return the capped decision or
+ * the original untouched. Never throws: a missing or non-array `content` (or a
+ * `capBashText` that yields nothing) just returns the decision as-is, so the
+ * hook can rely on it and still wrap the call in a try/catch as a backstop.
+ * @param {{ name?: string, callId?: string }} exec
+ * @param {{ isError?: boolean, content?: unknown }} result
+ * @param {any} decision
+ * @param {{ maxChars: number, mode: string, patterns?: RegExp }} options
+ * @returns {any} the (possibly capped) decision
+ */
+export function capBashDecision(exec, result, decision, options) {
+  const isBash = exec?.name === 'bash' || exec?.name === 'job_output'
+  if (!isBash || decision?.kind !== 'accept' || decision.value !== undefined) return decision
+  if (result?.isError) return decision
+  const content = decision.content ?? result?.content
+  if (!Array.isArray(content)) return decision
+  const text = content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
+  if (text.length <= options.maxChars) return decision
+  const capped = capBashText(text, options.maxChars, saveFullOutput(exec.callId, text), {
+    mode: options.mode,
+    ...(options.patterns !== undefined ? { patterns: options.patterns } : {}),
+  })
+  if (capped === undefined) return decision
+  return { ...decision, content: [{ type: 'text', text: capped }, ...content.filter(b => b?.type !== 'text')] }
 }
 
 /**

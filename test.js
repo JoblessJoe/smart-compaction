@@ -20,7 +20,7 @@ import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSu
 import { originalToolResult, recallToolOutput } from './recall.js'
 import { compactRange } from './compact.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
-import { contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS } from './index.js'
+import { contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision } from './index.js'
 
 /**
  * A tiny append-only session double: events by seq, a surface of seqs, and
@@ -755,6 +755,37 @@ async function main() {
     // Reaping again is a no-op (nothing left to remove).
     assert.equal(reapFullOutputDir(dir, { now }), 0)
     rmSync(dir, { recursive: true, force: true })
+  }
+
+  console.log('bash: cap hook decision transform never throws, caps when it should...')
+  {
+    const opts = { maxChars: 100, mode: 'head-tail' }
+    const big = 'x'.repeat(500)
+    const accept = { kind: 'accept', content: [{ type: 'text', text: big }] }
+    const exec = { name: 'bash', callId: 'c1' }
+    const result = { isError: false, content: [{ type: 'text', text: big }] }
+    // A big accepted bash result is capped (marker present, shorter).
+    const capped = capBashDecision(exec, result, { ...accept }, opts)
+    assert.notEqual(capped, accept, 'a big result is transformed')
+    assert.match(capped.content[0].text, /cut \d+ chars/, 'capped text carries the cut marker')
+    assert.ok(capped.content[0].text.length < big.length, 'shorter than the original')
+    // Malformed content (undefined / non-array) returns the decision untouched,
+    // never throwing — this is the whole point of the guard.
+    const noContent = { kind: 'accept' }
+    assert.equal(capBashDecision(exec, {}, noContent, opts), noContent, 'undefined content: untouched, no throw')
+    const strContent = { kind: 'accept', content: 'not an array' }
+    assert.equal(capBashDecision(exec, { content: 'not an array' }, strContent, opts), strContent, 'non-array content: untouched, no throw')
+    // Not a bash tool, not an accept, or an error result: untouched.
+    const other = { kind: 'accept', content: [{ type: 'text', text: big }] }
+    assert.equal(capBashDecision({ name: 'read', callId: 'c2' }, result, other, opts), other, 'non-bash tool: untouched')
+    const notAccept = { kind: 'reject', content: [{ type: 'text', text: big }] }
+    assert.equal(capBashDecision(exec, result, notAccept, opts), notAccept, 'non-accept decision: untouched')
+    const errResult = { isError: true, content: [{ type: 'text', text: big }] }
+    const errAccept = { kind: 'accept', content: [{ type: 'text', text: big }] }
+    assert.equal(capBashDecision(exec, errResult, errAccept, opts), errAccept, 'error result: untouched')
+    // Small text under the cap: untouched.
+    const small = { kind: 'accept', content: [{ type: 'text', text: 'tiny' }] }
+    assert.equal(capBashDecision(exec, { content: [{ type: 'text', text: 'tiny' }] }, small, opts), small, 'small result: untouched')
   }
 
   console.log('reads: range parse and line-boundary cap...')
