@@ -533,16 +533,31 @@ async function main() {
       'small + unknown + non-id each skipped with a reason',
     )
 
-    // Batch gate: total 8000 over gate 6000 -> both drop; all under gate -> no-op.
-    assert.deepEqual(gateCurate(found, { batch: 6000 }).toDrop.map(c => c.seq), [1, 3], 'total over gate: all drop')
-    assert.deepEqual(gateCurate(found, { batch: 8001 }), { toDrop: [], gated: [1, 3] }, 'all under gate: no-op')
+    // The gate compares TOKENS to tokens (batch = batchRatio × window, tokens),
+    // so candidates are sized in tokens with the same estimate index.js uses.
+    // big 5000 chars -> 1250 tokens; med 3000 chars -> 750 tokens; total 2000.
+    const sized = found.map(c => ({ ...c, tokens: Math.ceil(c.chars / 4) }))
+    assert.deepEqual(gateCurate(sized, { batch: 1500 }).toDrop.map(c => c.seq), [1, 3], 'total over gate: all drop')
+    assert.deepEqual(gateCurate(sized, { batch: 2001 }), { toDrop: [], gated: [1, 3] }, 'all under gate: no-op')
     // Per-message gate: a single big result clears the gate on its own; a
     // single small one never does.
-    assert.deepEqual(gateCurate([{ seq: 1, chars: 5000 }], { batch: 4000 }).toDrop.map(c => c.seq), [1], 'one big result drops')
-    assert.deepEqual(gateCurate([{ seq: 5, chars: 500 }], { batch: 2000 }), { toDrop: [], gated: [5] }, 'one small result gated')
+    assert.deepEqual(gateCurate([{ seq: 1, tokens: 1250 }], { batch: 1000 }).toDrop.map(c => c.seq), [1], 'one big result drops')
+    assert.deepEqual(gateCurate([{ seq: 5, tokens: 125 }], { batch: 2000 }), { toDrop: [], gated: [5] }, 'one small result gated')
+    // Window-based (the review's acceptance test): with a real window the batch
+    // is 10% of it in tokens. A batch below that is gated; at/above it passes.
+    {
+      const window = 151_552
+      const batch = window * 0.1 // 15155.2 tokens
+      const under = [{ seq: 1, tokens: 9_000 }, { seq: 3, tokens: 6_000 }] // 15_000 < 15_155
+      assert.deepEqual(gateCurate(under, { batch }), { toDrop: [], gated: [1, 3] }, 'a batch below 10% of the window is gated')
+      const at = [{ seq: 1, tokens: 9_000 }, { seq: 3, tokens: 6_200 }] // 15_200 >= 15_155
+      assert.deepEqual(gateCurate(at, { batch }).toDrop.map(c => c.seq), [1, 3], 'a batch at/above 10% of the window passes')
+      const solo = [{ seq: 1, tokens: 15_156 }] // single message >= batch
+      assert.deepEqual(gateCurate(solo, { batch }).toDrop.map(c => c.seq), [1], 'a single message >= 10% of the window passes on its own')
+    }
 
     // Happy path: gate passes, maskResults hides both, recall still restores.
-    const { toDrop } = gateCurate(found, { batch: 6000 })
+    const { toDrop } = gateCurate(sized, { batch: 1500 })
     const result = maskResults(session, toDrop, {
       previewChars: 100,
       estimate: m => Math.ceil(textChars(m.content) / 4),

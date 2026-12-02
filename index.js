@@ -552,10 +552,14 @@ export function apply(ctx, config = {}) {
       : m => Math.ceil(textChars(m?.content) / 4)
     const { found, skipped } = curateCandidates(session, args?.ids, { minChars: mask.minChars })
 
-    // Batch gate: only pay a cache break when what we free is worth it.
+    // Batch gate: only pay a cache break when what we free is worth it. The
+    // gate is a TOKEN comparison (batch = batchRatio × window, in tokens), so
+    // size each candidate in tokens with the same estimate maskStale uses —
+    // comparing raw chars against a token threshold was ~4× too loose.
+    const sized = found.map(c => ({ ...c, tokens: estimate(c.message) }))
     const contextWindow = ctx.get('sessionProjections')?.stateOf(session, 'contextPressure')?.contextWindow
     const batch = contextWindow ? contextWindow * mask.batchRatio : 8192
-    const { toDrop, gated } = gateCurate(found, { batch })
+    const { toDrop, gated } = gateCurate(sized, { batch })
     for (const seq of gated) {
       skipped.push({ id: String(seq), reason: 'below the batch gate: not worth a cache break' })
     }

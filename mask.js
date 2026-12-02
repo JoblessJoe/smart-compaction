@@ -265,18 +265,25 @@ export function curateCandidates(session, ids, { minChars = 0 } = {}) {
  * The anti-thrashing gate for `curate`: a mid-task drop re-prefills the prompt
  * from the first changed byte, so it is only worth it when the freed payload is
  * large. Per the spec a candidate is dropped when it is big enough on its own
- * (`chars >= batch`) or when the whole call frees enough at once
+ * (`tokens >= batch`) or when the whole call frees enough at once
  * (`total >= batch`); otherwise it is gated out as "not worth a cache break".
- * @param {{ seq: number, chars: number }[]} found - curateCandidates() `found`.
- * @param {{ batch: number }} options - `batchRatio` × window (or the 8k fallback).
- * @returns {{ toDrop: { seq: number, chars: number }[], gated: number[] }} - `gated` is the
+ *
+ * The gate compares **tokens to tokens**: `batch` is `batchRatio` × window
+ * (tokens) and each candidate's `tokens` is its estimated token cost, so the
+ * threshold is not silently loosened ~4× by a chars-vs-tokens unit mismatch
+ * (that was the bug — `maskStale` always compared token estimates to the same
+ * threshold).
+ * @param {{ seq: number, tokens: number }[]} found - curateCandidates() `found`,
+ *   each candidate sized in tokens by the caller's estimate.
+ * @param {{ batch: number }} options - `batchRatio` × window (tokens; or the 8k fallback).
+ * @returns {{ toDrop: { seq: number, tokens: number }[], gated: number[] }} - `gated` is the
  *   seqs kept out of the drop, in input order.
  */
 export function gateCurate(found, { batch }) {
-  const total = found.reduce((sum, c) => sum + c.chars, 0)
+  const total = found.reduce((sum, c) => sum + c.tokens, 0)
   const batchCleared = total >= batch
-  const toDrop = found.filter(c => batchCleared || c.chars >= batch)
-  const gated = found.filter(c => !batchCleared && c.chars < batch).map(c => c.seq)
+  const toDrop = found.filter(c => batchCleared || c.tokens >= batch)
+  const gated = found.filter(c => !batchCleared && c.tokens < batch).map(c => c.seq)
   return { toDrop, gated }
 }
 
