@@ -17,7 +17,7 @@ import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSu
 import { originalToolResult, recallToolOutput } from './recall.js'
 import { compactRange } from './compact.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
-import { contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS } from './index.js'
+import { contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES } from './index.js'
 
 /**
  * A tiny append-only session double: events by seq, a surface of seqs, and
@@ -699,6 +699,34 @@ async function main() {
     assert.deepEqual(splitCurateIds(['1', '2']), { ids: ['1', '2'], overflow: [] })
     assert.deepEqual(splitCurateIds([]), { ids: [], overflow: [] })
     assert.deepEqual(splitCurateIds(undefined), { ids: [], overflow: [] })
+  }
+
+  console.log('curate: recall log is bounded and evicts oldest-first (LRU)...')
+  {
+    const mk = (n) => {
+      const log = new Map()
+      for (let i = 1; i <= n; i += 1) log.set(i, { name: 'read', count: 0, masked: true })
+      return log
+    }
+    // Under the cap: nothing evicted.
+    assert.equal(pruneRecallLog(mk(5), 10), 0, 'under cap: no eviction')
+    // Over the cap: evicts the oldest (front of the map) down to the cap.
+    const log = mk(10)
+    assert.equal(pruneRecallLog(log, 4), 6, 'evicts down to the cap')
+    assert.equal(log.size, 4)
+    assert.ok([...log.keys()].every(k => k >= 7), 'keeps the newest (5,6,7,8,9,10 -> 7,8,9,10)')
+    assert.deepEqual([...log.keys()], [7, 8, 9, 10], 'oldest evicted first')
+    // Default cap is the exported constant.
+    const big = mk(RECALL_LOG_MAX_ENTRIES + 10)
+    assert.equal(pruneRecallLog(big), 10, 'default cap evicts the excess')
+    assert.equal(big.size, RECALL_LOG_MAX_ENTRIES)
+    // LRU: re-inserting an id makes it the freshest, so it survives a prune that
+    // would otherwise evict it.
+    const lru = mk(4)
+    lru.delete(1); lru.set(1, { name: 'read', count: 1, masked: true }) // "read back" id 1
+    pruneRecallLog(lru, 2)
+    assert.ok(lru.has(1), 'recently-read-back id survives eviction')
+    assert.equal(lru.size, 2)
   }
 
   console.log('reads: range parse and line-boundary cap...')

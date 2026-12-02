@@ -357,6 +357,9 @@ export function apply(ctx, config = {}) {
       const seq = result.seq !== undefined ? result.seq : parseSeq(args.id)
       if (seq !== undefined && recallLog.has(seq)) {
         const entry = recallLog.get(seq)
+        // Re-insert so a just-read-back id is the freshest entry and survives
+        // pruneRecallLog's eviction longest (LRU).
+        recallLog.delete(seq)
         recallLog.set(seq, { ...entry, count: entry.count + 1 })
       }
       return result
@@ -524,6 +527,7 @@ export function apply(ctx, config = {}) {
         const name = c.name ?? toolNameFor(session, c.message)
         if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true })
       }
+      pruneRecallLog(recallLog)
       info(`smart-compaction: hid ${result.masked} old tool outputs (~${result.tokensSaved} tokens); recall_output brings them back`)
     }
     return result
@@ -749,6 +753,8 @@ const DEFAULT_MAX_OUTPUT_TOKENS = 16_384
 const DEFAULT_BASH_MAX_CHARS = 4_000
 /** Max recall ids a single `curate` call will process; extras are reported, not silently dropped. */
 export const CURATE_MAX_IDS = 20
+/** Max entries in the in-memory recall log; the oldest are evicted when it grows past this. */
+export const RECALL_LOG_MAX_ENTRIES = 256
 
 const RECALL_DESCRIPTION =
   'Get back the full original text of an older tool output that was hidden to save context. '
@@ -843,6 +849,28 @@ export function parseAdaptiveConfig(value) {
 /** Values of the T6 recall log Map, as the array `adaptiveMasking` expects. */
 function recallLogEntries(log) {
   return [...log.values()]
+}
+
+/**
+ * Keep the in-memory recall log bounded. It grows every masking batch and is
+ * the adaptive policy's only state; a process restart resets it (intended), so
+ * evicting the oldest entries is consistent with "re-learn from scratch". Map
+ * iteration order is insertion order, and recallOutput refreshes an entry's
+ * recency when it is read back, so the front of the map is the longest-ago
+ * masked-and-untouched ids — evict those first. Returns the count evicted.
+ * @param {Map<number, { name?: string, count: number, masked?: boolean }>} log
+ * @param {number} [max]
+ * @returns {number} entries evicted
+ */
+export function pruneRecallLog(log, max = RECALL_LOG_MAX_ENTRIES) {
+  if (!log || log.size <= max) return 0
+  let evicted = 0
+  for (const key of log.keys()) {
+    if (log.size <= max) break
+    log.delete(key)
+    evicted += 1
+  }
+  return evicted
 }
 
 /**
