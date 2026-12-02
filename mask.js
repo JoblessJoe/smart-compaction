@@ -19,6 +19,7 @@
  */
 
 import { parseSeq } from './recall.js'
+import { toolCallsById, toolNameFor, toolNameForCalls } from './reads.js'
 
 /** Opening of the stale-output marker. */
 export const MASK_TAG = '[smart-compaction: older tool output hidden'
@@ -38,7 +39,45 @@ export const MASK_DEFAULTS = Object.freeze({
   dedupeReads: true,
   /** Outdated reads smaller than this are left alone. */
   dedupeMinChars: 500,
+  /**
+   * Tool names that are never masked: their results carry user-authored state
+   * that cannot be re-obtained (an `ask_user_question` answer is gone once the
+   * model moves on). Configurable; the default covers the one we know is
+   * unreproducible.
+   */
+  neverMask: ['ask_user_question'],
 })
+
+/**
+ * T5: re-obtainability weight per tool. Higher = cheaper to get back, so mask
+ * it SOONER; lower = possibly unreproducible, so keep it longer. A `read` is
+ * nearly free to re-run, `glob`/`grep` a cheap re-run, `bash`/`job_output`
+ * possibly one-off state, and an unknown tool is treated cautiously (like
+ * bash). `ask_user_question` is excluded via `neverMask`, not here.
+ */
+const RESTORE_WEIGHT = {
+  read: 3,
+  glob: 2,
+  grep: 2,
+  bash: 1,
+  job_output: 1,
+}
+const DEFAULT_WEIGHT = 1
+
+/** The re-obtainability weight for a resolved tool name (unknown = cautious). */
+export function weightForName(name) {
+  return name === undefined ? DEFAULT_WEIGHT : (RESTORE_WEIGHT[name] ?? DEFAULT_WEIGHT)
+}
+
+/**
+ * The re-obtainability weight for a tool result's message. Resolves the tool
+ * name through its tool call (results do not carry the name reliably).
+ * @param {any} session - `{ surface, eventAt, deriveEventMessage }`.
+ * @param {any} message - the tool-result message.
+ */
+export function restoreWeight(session, message) {
+  return weightForName(toolNameFor(session, message))
+}
 
 /** Text characters across a tool result's content blocks. */
 export function textChars(blocks) {
@@ -103,13 +142,18 @@ export function outdatedReadMarker({ path, range, reason }, seq) {
 
 /**
  * Tool results on the current surface that are at least `afterSteps` model
- * steps old and big enough to be worth masking, oldest first. Age counts the
+ * steps old and big enough to be worth masking. T5: ordered cheapest-to-restore
+ * first — (re-obtainability weight DESC, then size DESC, then oldest first) —
+ * so a `read` is hidden before an equally large `bash` that may be
+ * unreproducible. Tools on `neverMask` are never candidates. Age counts the
  * `assistant/message` nodes after a result: each model step lands one.
  * @param {any} session - `{ surface: { nodes }, eventAt(seq), deriveEventMessage(event) }`.
- * @param {{ afterSteps: number, minChars: number }} options
- * @returns {{ seq: number, event: any, message: any, chars: number }[]}
+ * @param {{ afterSteps: number, minChars: number, neverMask?: string[] }} options
+ * @returns {{ seq: number, event: any, message: any, chars: number, weight: number }[]}
  */
-export function staleToolResults(session, { afterSteps, minChars }) {
+export function staleToolResults(session, { afterSteps, minChars, neverMask }) {
+  const excluded = new Set(neverMask ?? [])
+  const calls = toolCallsById(session)
   const nodes = [...session.surface.nodes]
   const found = []
   let laterSteps = 0
@@ -123,11 +167,17 @@ export function staleToolResults(session, { afterSteps, minChars }) {
     if (event.type !== 'tool/result' || laterSteps < afterSteps) continue
     const message = session.deriveEventMessage(event)
     if (!message || !Array.isArray(message.content) || isMasked(message.content)) continue
+    const name = toolNameForCalls(calls, message)
+    if (name !== undefined && excluded.has(name)) continue
     const chars = textChars(message.content)
     if (chars < minChars) continue
-    found.push({ seq: nodes[i], event, message, chars })
+    found.push({ seq: nodes[i], event, message, chars, weight: weightForName(name) })
   }
-  return found.reverse()
+  // Cheapest to restore first (weight DESC); within a weight, the bigger result
+  // frees more for the same re-obtain cost (chars DESC); oldest first in ties
+  // (seq ASC) so the batch stays stable and cache-friendly.
+  found.sort((a, b) => b.weight - a.weight || b.chars - a.chars || a.seq - b.seq)
+  return found
 }
 
 /**

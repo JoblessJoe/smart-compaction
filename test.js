@@ -11,7 +11,7 @@ import { findStale } from './trim.js'
 import { completedCount, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { tunedConfig } from './engine-tune.js'
-import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_TAG, maskResults, staleToolResults, textChars } from './mask.js'
+import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, MASK_TAG, maskResults, staleToolResults, textChars } from './mask.js'
 import { capReadText, readRange, supersededReads } from './reads.js'
 import { trimAssembly } from './prompt-trim.js'
 import { originalToolResult, recallToolOutput } from './recall.js'
@@ -356,6 +356,51 @@ async function main() {
     assert.equal(recallToolOutput(session, '1').text, big)
     assert.equal(recallToolOutput(session, 'nope').found, false)
     assert.equal(recallToolOutput(session, '0').found, false, 'system message is not a tool result')
+  }
+
+  console.log('13a) T5: stale read masked before equally-sized stale bash; ask_user_question never masked...')
+  {
+    const toolCallMessage = calls => ({
+      type: 'assistant/message',
+      data: { message: { role: 'assistant', content: calls.map(c => ({ type: 'tool-call', id: c.id, name: c.name, arguments: '{}' })) } },
+    })
+    const namedResult = (id, text) => ({
+      type: 'tool/result',
+      data: { message: { role: 'tool', toolCallId: id, content: [{ type: 'text', text }] } },
+    })
+
+    const session = makeLiveSession([
+      { type: 'system/message' }, // 0
+      toolCallMessage([{ id: 'r', name: 'read' }, { id: 'b', name: 'bash' }, { id: 'q', name: 'ask_user_question' }]), // 1
+      namedResult('r', 'r'.repeat(5000)), // 2: read, 5000 chars
+      namedResult('b', 'b'.repeat(5000)), // 3: bash, 5000 chars
+      namedResult('q', 'q'.repeat(50000)), // 4: ask_user_question, huge
+      step, step, step, step, // 5-8: four model steps -> results are 4 steps old
+    ])
+
+    // With the default neverMask, ask_user_question is excluded; read comes before bash.
+    const stale = staleToolResults(session, { afterSteps: 4, minChars: 2000, neverMask: MASK_DEFAULTS.neverMask })
+    assert.deepEqual(stale.map(c => c.seq), [2, 3], 'read before bash, ask_user_question excluded')
+    assert.deepEqual(stale.map(c => c.weight), [3, 1], 'read weight 3, bash weight 1')
+
+    // Without neverMask the huge ask_user_question becomes a candidate: read
+    // (weight 3) first, then within the cautious weight-1 group the bigger one
+    // (ask_user_question, 50k) before the smaller bash (5k).
+    const all = staleToolResults(session, { afterSteps: 4, minChars: 2000, neverMask: [] })
+    assert.deepEqual(all.map(c => c.seq), [2, 4, 3], 'no denylist: read, then bigger-ask first, then bash')
+    assert.equal(all.find(c => c.seq === 4).weight, 1, 'ask_user_question falls back to the cautious weight')
+
+    // A read is masked before an equally-sized bash even when the read is newer
+    // (larger seq): weight dominates recency.
+    const session2 = makeLiveSession([
+      { type: 'system/message' },
+      toolCallMessage([{ id: 'b', name: 'bash' }, { id: 'r', name: 'read' }]),
+      namedResult('b', 'b'.repeat(5000)), // 2: bash (older)
+      namedResult('r', 'r'.repeat(5000)), // 3: read (newer)
+      step, step, step, step,
+    ])
+    const order = staleToolResults(session2, { afterSteps: 4, minChars: 2000, neverMask: [] })
+    assert.deepEqual(order.map(c => c.seq), [3, 2], 'cheaper-to-restore (read) first despite being newer')
   }
 
   console.log('curate: resolves ids, size-gates, batch-gates, masks via recall machinery...')

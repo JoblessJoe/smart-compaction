@@ -78,6 +78,29 @@ function callIdOf(message) {
   return message?.toolCallId ?? message?.source?.callId
 }
 
+/**
+ * The tool name a tool-result message belongs to, resolved through its tool
+ * call (a result message does not carry the name reliably; its `toolCallId`
+ * does). `undefined` when the call is not on the surface.
+ * @param {any} session - `{ surface: { nodes }, eventAt, deriveEventMessage }`.
+ * @param {any} message - the tool-result message.
+ */
+export function toolNameFor(session, message) {
+  const id = callIdOf(message)
+  return id === undefined ? undefined : toolCallsById(session).get(id)?.name
+}
+
+/**
+ * Same lookup as `toolNameFor`, but against a `toolCallsById` map you already
+ * built — call this inside a loop so the surface is not re-scanned per result.
+ * @param {Map<string, { name?: string }>} calls - result of `toolCallsById`.
+ * @param {any} message - the tool-result message.
+ */
+export function toolNameForCalls(calls, message) {
+  const id = callIdOf(message)
+  return id === undefined ? undefined : calls.get(id)?.name
+}
+
 function textOf(message) {
   return (message?.content ?? []).filter(b => b?.type === 'text').map(b => b.text).join('\n')
 }
