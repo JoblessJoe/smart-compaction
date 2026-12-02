@@ -14,3 +14,8 @@ leavingClaude.jsonl
 session-*.jsonl
 session-*.jsonl.zstd
 session-log.jsonl
+# Local working docs (kept out of the public tree — they carry personal context)
+BUGS.md
+FIX-PROMPT-*.md
+CODE-REVIEW-*.md
+.sc-diff.txt
