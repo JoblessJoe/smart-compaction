@@ -11,13 +11,13 @@ import { findStale } from './trim.js'
 import { completedCount, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { tunedConfig } from './engine-tune.js'
-import { curateCandidates, gateCurate, isMasked, MASK_TAG, maskResults, staleToolResults, textChars } from './mask.js'
+import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_TAG, maskResults, staleToolResults, textChars } from './mask.js'
 import { capReadText, readRange, supersededReads } from './reads.js'
 import { trimAssembly } from './prompt-trim.js'
 import { originalToolResult, recallToolOutput } from './recall.js'
 import { compactRange } from './compact.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
-import { contextStatusAction } from './index.js'
+import { contextStatusAction, rehydrationHint } from './index.js'
 
 /**
  * A tiny append-only session double: events by seq, a surface of seqs, and
@@ -417,6 +417,53 @@ async function main() {
     assert.equal(typeof schemaResult.tokensSaved, 'number')
     assert.deepEqual(schemaResult.recallIds, ['1', '3'])
     assert.ok(schemaResult.skipped.every(s => typeof s.id === 'string' && typeof s.reason === 'string'))
+  }
+
+  console.log('13b) rehydration: liveRecallIds lists masked ids, capped oldest-first; hint text...')
+  {
+    const mask = (session, seqs) => {
+      const candidates = seqs.map(seq => {
+        const e = session.eventAt(seq)
+        return { seq, event: e, message: session.deriveEventMessage(e) }
+      })
+      return maskResults(session, candidates, {
+        previewChars: 100,
+        estimate: m => Math.ceil(textChars(m.content) / 4),
+        freeze: m => m,
+      })
+    }
+
+    // Two masked results -> both ids, oldest first.
+    const two = makeLiveSession([
+      { type: 'system/message' }, // 0
+      toolResult('x'.repeat(5000)), // 1
+      step, // 2
+      toolResult('y'.repeat(3000)), // 3
+      step, // 4
+    ])
+    mask(two, [1, 3])
+    assert.deepEqual(liveRecallIds(two), ['1', '3'], 'masked ids, oldest first')
+
+    // Twelve masked results -> capped at 10, oldest first.
+    const specs = [{ type: 'system/message' }]
+    for (let i = 0; i < 12; i += 1) {
+      specs.push(toolResult('x'.repeat(5000)), step)
+    }
+    const twelve = makeLiveSession(specs)
+    const resultSeqs = []
+    twelve.surface.nodes.forEach(n => { if (twelve.eventAt(n).type === 'tool/result') resultSeqs.push(n) })
+    mask(twelve, resultSeqs)
+    const ids = liveRecallIds(twelve)
+    assert.equal(ids.length, 10, 'capped at 10')
+    assert.deepEqual(ids, ['1', '3', '5', '7', '9', '11', '13', '15', '17', '19'], 'oldest 10 kept')
+
+    // Nothing masked -> empty, and the hint says so; ids present -> lists them.
+    const none = makeLiveSession([{ type: 'system/message' }, toolResult('x'.repeat(5000)), step])
+    assert.deepEqual(liveRecallIds(none), [], 'nothing masked yet')
+    assert.match(rehydrationHint(['1', '3']), /Recall ids still available via recall_output/, 'hint names recall_output')
+    assert.match(rehydrationHint(['1', '3']), /1, 3/, 'hint lists the ids')
+    assert.match(rehydrationHint([]), /Nothing masked yet/, 'clean text when empty')
+    assert.match(rehydrationHint(undefined), /Nothing masked yet/, 'clean text when undefined')
   }
 
   console.log('reads: range parse and line-boundary cap...')

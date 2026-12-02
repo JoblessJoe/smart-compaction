@@ -27,7 +27,7 @@ import { selectCompactableRange } from './select-range.js'
 import { completedCount, DEFAULT_SAFE_POINT_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
-import { curateCandidates, gateCurate, isMasked, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
+import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
 import { capBashText, capReadText, supersededReads } from './reads.js'
 import { describeAssembly, trimAssembly } from './prompt-trim.js'
 import { recallToolOutput } from './recall.js'
@@ -240,12 +240,13 @@ export function apply(ctx, config = {}) {
           compacted: { type: 'boolean', required: true },
           shadowedCount: { type: 'integer' },
           shadowedTokenCount: { type: 'integer' },
+          recallIds: { type: 'array', items: { type: 'string' } },
         },
       },
       render: (_args, value) => [{
         type: 'text',
         text: value.compacted
-          ? `Compacted ${value.shadowedCount} history items (~${value.shadowedTokenCount} tokens).`
+          ? `Compacted ${value.shadowedCount} history items (~${value.shadowedTokenCount} tokens). ${rehydrationHint(value.recallIds)}`
           : 'Not enough compactable history yet.',
       }],
     },
@@ -258,7 +259,11 @@ export function apply(ctx, config = {}) {
         throw new Error('compact_now: no compaction service is configured for this agent')
       }
       try {
-        return await compactAgent(ctx, compaction, exec.agent, exec.signal)
+        const result = await compactAgent(ctx, compaction, exec.agent, exec.signal)
+        // T4: after a successful compaction, tell the model what it can still
+        // recall — the ids of results still masked on the surface (append-only,
+        // cache-safe; the summary prompt itself is owned by the engine).
+        return { ...result, recallIds: result.compacted ? liveRecallIds(exec.agent.session) : [] }
       } catch (error) {
         throw new Error(`compact_now: compaction failed: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -734,6 +739,19 @@ export function contextStatusAction(value) {
     return `Next: the shared KV pool is tight${others} — prefer curate on consumed outputs over growing context.`
   }
   return 'Next: you have room — finish the current step.'
+}
+
+/**
+ * T4: the one-line rehydration hint appended to a successful compact_now
+ * result. Lists the recall ids still live so the model knows what it can get
+ * back; "nothing masked yet" when there are none.
+ * @param {string[]|undefined} recallIds - live recall ids (oldest first, ≤10).
+ */
+export function rehydrationHint(recallIds) {
+  if (!Array.isArray(recallIds) || recallIds.length === 0) {
+    return 'Nothing masked yet — no recall ids available.'
+  }
+  return `Recall ids still available via recall_output (oldest first): ${recallIds.join(', ')}.`
 }
 
 /** One-line, phone-friendly curate result. */

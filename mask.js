@@ -55,6 +55,36 @@ export function isMasked(blocks) {
     && /\[smart-compaction: [^\]]*Call recall_output with id "\d+"/.test(b.text))
 }
 
+/**
+ * T4: the recall ids still live on the surface — i.e. the original seqs of the
+ * results that are currently masked. Each masked result stands in as a
+ * replacement whose marker cites its original seq, and `recall_output` restores
+ * from there. Scanning the surface therefore yields exactly the ids the model
+ * can still rehydrate. Oldest first, capped at `max`.
+ * @param {any} session - `{ surface: { nodes }, eventAt(seq), deriveEventMessage(event) }`.
+ * @param {{ max?: number }} [options]
+ * @returns {string[]} recall ids (original seqs) as strings.
+ */
+export function liveRecallIds(session, { max = 10 } = {}) {
+  const ids = []
+  const seen = new Set()
+  for (const nodeSeq of session.surface.nodes) {
+    const event = session.eventAt(nodeSeq)
+    if (event?.type !== 'tool/result') continue
+    const message = session.deriveEventMessage(event)
+    if (!message || !Array.isArray(message.content)) continue
+    for (const block of message.content) {
+      if (block?.type !== 'text' || typeof block.text !== 'string') continue
+      const match = /Call recall_output with id "(\d+)"/.exec(block.text)
+      if (!match || seen.has(match[1])) continue
+      seen.add(match[1])
+      ids.push(match[1])
+      if (ids.length >= max) return ids
+    }
+  }
+  return ids
+}
+
 /** The stale-output marker for the result at `seq`. */
 export function staleMarker(text, seq) {
   return `${MASK_TAG} to save context (${text.length.toLocaleString('en-US')} chars). `
