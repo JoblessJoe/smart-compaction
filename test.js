@@ -585,6 +585,59 @@ async function main() {
     assert.ok(schemaResult.skipped.every(s => typeof s.id === 'string' && typeof s.reason === 'string'))
   }
 
+  console.log('curate: a stale-round id (masked, then compacted away) resolves, not "unknown"...')
+  {
+    const est = m => Math.ceil(textChars(m.content) / 4)
+    // A big result (seq 1) is masked -> replacement R1 (seq 3). The model holds
+    // the id "1" from R1's marker. Then a compaction removes R1 from the surface
+    // (compactRegion replaces the span with a checkpoint user message), so the
+    // id is no longer live on the surface — but its original is still in the
+    // append-only log and recall_output can restore it.
+    const session = makeLiveSession([
+      { type: 'system/message' }, // 0
+      toolResult('x'.repeat(5000)), // 1
+    ])
+    maskResults(session, [{ seq: 1, event: session.eventAt(1), message: session.deriveEventMessage(session.eventAt(1)) }],
+      { previewChars: 100, estimate: est, freeze: m => m })
+    const R1 = session.surface.nodes[1]
+    assert.ok(isMasked(session.deriveEventMessage(session.eventAt(R1)).content), 'R1 is the masked replacement')
+    // Simulate compactRegion over the span: replace [1..R1] with a checkpoint
+    // user message (the surface node that now stands in for the range).
+    const checkpointSeq = session.events.length
+    session.append('user/message', { message: { role: 'user', content: [{ type: 'text', text: 'summary' }] } },
+      { surfaceOp: { op: 'replace', startSeq: R1, endSeq: R1 }, sourceEventSeqs: [R1] })
+    assert.ok(!session.surface.nodes.includes(R1), 'compaction dropped R1 from the surface')
+    assert.equal(session.surface.nodes.includes(checkpointSeq), true)
+
+    // The id "1" is a VALID recall id (its original is in the log) but no longer
+    // on the surface: curate must NOT report it as unknown — it skips with the
+    // compacted reason, and recall_output still restores it.
+    const stale = curateCandidates(session, ['1'], { minChars: 2000 })
+    assert.equal(stale.found.length, 0, 'nothing left on the surface to drop')
+    assert.equal(stale.skipped.length, 1)
+    assert.match(stale.skipped[0].reason, /not on the surface anymore \(compacted\)/, 'compacted, not unknown')
+    assert.doesNotMatch(stale.skipped[0].reason, /no tool result at seq/, 'not reported as unknown')
+    assert.equal(recallToolOutput(session, '1').found, true, 'recall_output still restores it')
+
+    // A truly-gone id (no tool result at that seq anywhere in the log) is still
+    // reported as unknown.
+    const gone = curateCandidates(session, ['999'], { minChars: 2000 })
+    assert.equal(gone.found.length, 0)
+    assert.match(gone.skipped[0].reason, /no tool result at seq 999/, 'truly-gone id reported unknown')
+
+    // resolveRecallId: transitive — true for a masked id whose replacement is on
+    // the surface (the common case), false for a seq that is not a tool result.
+    const { resolveRecallId } = await import('./mask.js')
+    const onSurface = makeLiveSession([
+      { type: 'system/message' }, // 0
+      toolResult('x'.repeat(5000)), // 1
+    ])
+    maskResults(onSurface, [{ seq: 1, event: onSurface.eventAt(1), message: onSurface.deriveEventMessage(onSurface.eventAt(1)) }],
+      { previewChars: 100, estimate: est, freeze: m => m })
+    assert.equal(resolveRecallId(onSurface, 1), true, 'masked id resolves (original in log)')
+    assert.equal(resolveRecallId(onSurface, 999), false, 'non-tool-result seq does not resolve')
+  }
+
   console.log('13b) rehydration: liveRecallIds lists masked ids, capped oldest-first; hint text...')
   {
     const mask = (session, seqs) => {

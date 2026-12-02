@@ -18,7 +18,7 @@
  * test.js can drive them without a running harness.
  */
 
-import { parseSeq } from './recall.js'
+import { originalToolResult, parseSeq } from './recall.js'
 import { toolCallsById, toolNameFor, toolNameForCalls } from './reads.js'
 
 /** Opening of the stale-output marker. */
@@ -215,12 +215,38 @@ export function currentSurfaceResult(session, seq) {
 }
 
 /**
+ * Whether a recall id still names a real tool result in the append-only log —
+ * i.e. whether `recall_output` could restore it. Resolves the id the way
+ * recall does: `originalToolResult` walks the `sourceEventSeqs` chain back
+ * through every replacement to the first original, so an id from an OLDER
+ * marker (masked, then replaced/compacted again) still resolves as long as its
+ * original is in the log — even when it is no longer live on the surface.
+ * This is what `curateCandidates` uses to tell "the id is valid but not on the
+ * surface right now" (skip with a reason) apart from "the id is truly gone"
+ * (unknown id).
+ * @param {any} session - `{ eventAt(seq) }`.
+ * @param {number} seq
+ */
+export function resolveRecallId(session, seq) {
+  return originalToolResult(session, seq) !== undefined
+}
+
+/**
  * Resolve explicit recall ids to the tool results the `curate` tool should
  * drop. Unlike `staleToolResults` there is no age gate: the model names what
  * it has consumed, so a result that is still fresh on the surface is a valid
  * target. The size floor (`minChars`) applies to what is still visible — a
  * result that is already masked is already gone (its original stays in the
  * append-only log for `recall_output`), so there is nothing left to free.
+ *
+ * Resolution is two-part so an id from an older marker is never reported as
+ * unknown just because it left the surface:
+ *   1. `resolveRecallId` (transitive, like recall) — if the original is gone
+ *      from the log entirely, the id is unknown ("no tool result at seq X").
+ *   2. `currentSurfaceResult` — the live surface node the id resolves to, if
+ *      any; when the id is valid but no longer on the surface (its replacement
+ *      was compacted away) it is skipped as "not on the surface anymore", not
+ *      unknown — `recall_output` still restores it.
  * @param {any} session - `{ surface: { nodes }, eventAt(seq), deriveEventMessage(event) }`.
  * @param {unknown[]} ids - recall ids, one per id visible in a marker.
  * @param {{ minChars?: number }} [options]
@@ -237,9 +263,17 @@ export function curateCandidates(session, ids, { minChars = 0 } = {}) {
       skipped.push({ id, reason: 'not a recall id' })
       continue
     }
+    // An id whose original is gone from the log entirely is unknown — recall
+    // could not restore it either, so curate has nothing to act on.
+    if (!resolveRecallId(session, seq)) {
+      skipped.push({ id, reason: `no tool result at seq ${seq}` })
+      continue
+    }
     const event = currentSurfaceResult(session, seq)
     if (event === undefined) {
-      skipped.push({ id, reason: `no tool result at seq ${seq}` })
+      // Valid id (recallable) but its replacement is no longer on the surface —
+      // it was compacted away. Nothing left to drop; recall_output still works.
+      skipped.push({ id, reason: `not on the surface anymore (compacted); recall_output still restores id "${id}"` })
       continue
     }
     const message = session.deriveEventMessage(event)
