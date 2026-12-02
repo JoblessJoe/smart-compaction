@@ -28,9 +28,10 @@ import { completedCount, DEFAULT_SAFE_POINT_RATIO, finishedStep, overSafePointRa
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
 import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
-import { capBashText, capReadText, supersededReads } from './reads.js'
+import { capBashText, capReadText, supersededReads, toolNameFor } from './reads.js'
+import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
 import { describeAssembly, trimAssembly } from './prompt-trim.js'
-import { recallToolOutput } from './recall.js'
+import { parseSeq, recallToolOutput } from './recall.js'
 import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
 
 export const name = 'tool-compact-now'
@@ -332,7 +333,16 @@ export function apply(ctx, config = {}) {
     },
     async execute(args, exec) {
       if (!exec.agent) throw new Error('recall_output requires an owning agent session')
-      return recallToolOutput(exec.agent.session, args.id)
+      const result = recallToolOutput(exec.agent.session, args.id)
+      // T6: the recall log is the policy's only state. Count a recall only for
+      // a result we actually masked (its id is in the log); an id that was never
+      // hidden has nothing for the policy to learn from.
+      const seq = result.seq !== undefined ? result.seq : parseSeq(args.id)
+      if (seq !== undefined && recallLog.has(seq)) {
+        const entry = recallLog.get(seq)
+        recallLog.set(seq, { ...entry, count: entry.count + 1 })
+      }
+      return result
     },
   }))
 
@@ -385,6 +395,11 @@ export function apply(ctx, config = {}) {
     throw new Error(`smart-compaction: summaryMaxTokens must be a positive integer, or false (got ${summaryMaxTokens})`)
   }
   const mask = config.mask === false ? false : { ...MASK_DEFAULTS, ...(config.mask ?? {}) }
+  const adaptive = parseAdaptiveConfig(config.adaptive)
+  // T6: in-memory recall log, one entry per masked id (seq -> { name, count,
+  // masked }). The only state the adaptive policy uses; a process restart resets
+  // it, which is intended (the policy simply re-learns from scratch).
+  const recallLog = new Map()
   const maxOutputTokens = config.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS
   if (maxOutputTokens !== false && !(Number.isInteger(maxOutputTokens) && maxOutputTokens > 0)) {
     throw new Error(`smart-compaction: maxOutputTokens must be a positive integer, or false (got ${maxOutputTokens})`)
@@ -437,7 +452,16 @@ export function apply(ctx, config = {}) {
     const meter = ctx.get('tokenMeter')
     if (typeof meter?.estimateMessage !== 'function') return { masked: 0, tokensSaved: 0 }
     const session = agent.session
-    const stale = staleToolResults(session, mask)
+    // T6: fold the recall log into the fixed heuristic before scanning.
+    const adaptiveParams = adaptive.enabled
+      ? adaptiveMasking(recallLogEntries(recallLog), { minSamples: adaptive.minSamples })
+      : { afterStepsMultiplier: {}, weightBonus: {} }
+    const staleOptions = {
+      ...mask,
+      weightBonus: adaptiveParams.weightBonus,
+      afterStepsByName: afterStepsByNameFor(mask.afterSteps, adaptiveParams.afterStepsMultiplier),
+    }
+    const stale = staleToolResults(session, staleOptions)
     const outdated = mask.dedupeReads === false
       ? []
       : supersededReads(session, { minChars: mask.dedupeMinChars, isMasked })
@@ -457,6 +481,12 @@ export function apply(ctx, config = {}) {
       freeze: freezeMessage,
     })
     if (result.masked > 0) {
+      // T6: remember what we just hid (name + recall count) so the policy can
+      // learn from whether the model asks for it back.
+      for (const c of candidates) {
+        const name = c.name ?? toolNameFor(session, c.message)
+        if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true })
+      }
       info(`smart-compaction: hid ${result.masked} old tool outputs (~${result.tokensSaved} tokens); recall_output brings them back`)
     }
     return result
@@ -739,6 +769,37 @@ export function contextStatusAction(value) {
     return `Next: the shared KV pool is tight${others} — prefer curate on consumed outputs over growing context.`
   }
   return 'Next: you have room — finish the current step.'
+}
+
+/**
+ * Parse the T6 `adaptive` config: `true` (default on) or `false` to disable, or
+ * `{ minSamples }` to raise the class-sample floor before a class is trusted.
+ * @returns {{ enabled: boolean, minSamples: number }}
+ */
+export function parseAdaptiveConfig(value) {
+  if (value === false) return { enabled: false, minSamples: ADAPTIVE_DEFAULT_MIN_SAMPLES }
+  let minSamples = ADAPTIVE_DEFAULT_MIN_SAMPLES
+  if (value !== null && typeof value === 'object') {
+    if (value.minSamples !== undefined) {
+      if (!Number.isInteger(value.minSamples) || value.minSamples < 1) {
+        throw new Error(`smart-compaction: adaptive.minSamples must be a positive integer (got ${value.minSamples})`)
+      }
+      minSamples = value.minSamples
+    }
+  }
+  return { enabled: true, minSamples }
+}
+
+/** Values of the T6 recall log Map, as the array `adaptiveMasking` expects. */
+function recallLogEntries(log) {
+  return [...log.values()]
+}
+
+/** Turn a per-class afterSteps multiplier into concrete per-class thresholds. */
+function afterStepsByNameFor(base, multiplier) {
+  const out = {}
+  for (const [name, mult] of Object.entries(multiplier)) out[name] = base * mult
+  return out
 }
 
 /**

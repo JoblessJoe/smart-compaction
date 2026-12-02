@@ -148,10 +148,14 @@ export function outdatedReadMarker({ path, range, reason }, seq) {
  * unreproducible. Tools on `neverMask` are never candidates. Age counts the
  * `assistant/message` nodes after a result: each model step lands one.
  * @param {any} session - `{ surface: { nodes }, eventAt(seq), deriveEventMessage(event) }`.
- * @param {{ afterSteps: number, minChars: number, neverMask?: string[] }} options
+ * @param {{ afterSteps: number, minChars: number, neverMask?: string[],
+ *   afterStepsByName?: Record<string, number>, weightBonus?: Record<string, number> }} options
+ *   `afterStepsByName`/`weightBonus` are the T6 adaptive per-class overrides.
  * @returns {{ seq: number, event: any, message: any, chars: number, weight: number }[]}
  */
-export function staleToolResults(session, { afterSteps, minChars, neverMask }) {
+export function staleToolResults(session, {
+  afterSteps, minChars, neverMask, afterStepsByName, weightBonus,
+}) {
   const excluded = new Set(neverMask ?? [])
   const calls = toolCallsById(session)
   const nodes = [...session.surface.nodes]
@@ -164,14 +168,20 @@ export function staleToolResults(session, { afterSteps, minChars, neverMask }) {
       laterSteps += 1
       continue
     }
-    if (event.type !== 'tool/result' || laterSteps < afterSteps) continue
+    if (event.type !== 'tool/result') continue
     const message = session.deriveEventMessage(event)
     if (!message || !Array.isArray(message.content) || isMasked(message.content)) continue
     const name = toolNameForCalls(calls, message)
     if (name !== undefined && excluded.has(name)) continue
+    // T6: a recalled-often class is kept visible longer (its age gate is raised).
+    const gate = name !== undefined && afterStepsByName?.[name] !== undefined
+      ? afterStepsByName[name]
+      : afterSteps
+    if (laterSteps < gate) continue
     const chars = textChars(message.content)
     if (chars < minChars) continue
-    found.push({ seq: nodes[i], event, message, chars, weight: weightForName(name) })
+    const bonus = name !== undefined ? (weightBonus?.[name] ?? 0) : 0
+    found.push({ seq: nodes[i], event, message, chars, name, weight: weightForName(name) + bonus })
   }
   // Cheapest to restore first (weight DESC); within a weight, the bigger result
   // frees more for the same re-obtain cost (chars DESC); oldest first in ties
