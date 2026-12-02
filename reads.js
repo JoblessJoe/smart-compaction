@@ -166,7 +166,7 @@ export const BASH_ERROR_TAIL_LINES = 50
 function fullLogMarker(fullPath, totalChars) {
   if (!fullPath) return 'Narrow the command (grep, head, a smaller range) to see the middle.'
   const size = typeof totalChars === 'number' ? ` (${totalChars} chars)` : ''
-  return `Full output${size} saved to ${fullPath} — read it (with offset to page) or grep it when you need more; don't re-run the command.`
+  return `Full output${size} saved to ${fullPath} — use the read or grep tool on that path (not bash, its /tmp is separate; read takes offset to page) when you need more; don't re-run the command.`
 }
 
 /** Keep the head and the tail (errors and exit codes land at the end), drop the middle. */

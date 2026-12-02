@@ -372,3 +372,20 @@ export function maskResults(session, candidates, { previewChars, estimate, freez
   }
   return { masked, tokensSaved }
 }
+
+/**
+ * The biggest tool results still visible on the surface, largest first — the
+ * ids a model can hand to `curate` (it cannot see an id until a result is
+ * masked, so `context_status` surfaces them). No age gate: "consumed or not"
+ * is the model's call; this only names candidates.
+ * @param {any} session
+ * @param {{ n?: number, minChars: number, neverMask?: string[] }} options
+ * @returns {{ id: string, name?: string, tokens: number }[]}
+ */
+export function biggestVisible(session, { n = 3, minChars, neverMask }) {
+  return staleToolResults(session, { afterSteps: 0, minChars, neverMask })
+    .sort((a, b) => b.chars - a.chars || a.seq - b.seq)
+    .slice(0, n)
+    // ponytail: chars/4 estimate; swap for the token meter if it drifts.
+    .map(c => ({ id: String(c.seq), name: c.name, tokens: Math.round(c.chars / 4) }))
+}

@@ -20,7 +20,7 @@ import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSu
 import { originalToolResult, recallToolOutput } from './recall.js'
 import { compactRange } from './compact.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
-import { contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision } from './index.js'
+import { bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision } from './index.js'
 
 /**
  * A tiny append-only session double: events by seq, a surface of seqs, and
@@ -194,6 +194,21 @@ async function main() {
     // No safe point, pool fine (or unknown) -> room.
     assert.match(contextStatusAction(v({ poolTight: false })), /you have room/, 'pool fine -> room')
     assert.match(contextStatusAction(v({})), /you have room/, 'nothing actionable -> still one line')
+  }
+
+  console.log('context_status: names the biggest visible outputs as curate ids...')
+  {
+    const ev = (seq, text) => ({ seq, type: 'tool/result', toolCallId: `c${seq}`, message: { role: 'tool', toolCallId: `c${seq}`, content: [{ type: 'text', text }] } })
+    const events = [ev(3, 'a'.repeat(9000)), ev(5, 'b'.repeat(3000)), ev(7, 'tiny')]
+    const session = {
+      surface: { nodes: events.map(e => e.seq) },
+      eventAt: seq => events.find(e => e.seq === seq),
+      deriveEventMessage: e => e.message,
+    }
+    const line = bigOutputsLine(session, { minChars: 2000, neverMask: [] })
+    assert.match(line, /curate ids\): 3 .*~2,250 tok; 5 /, 'largest first, with ids')
+    assert.doesNotMatch(line, /7 /, 'tiny result left out')
+    assert.equal(bigOutputsLine(session, false), undefined, 'mask off -> no line')
   }
 
   console.log('safe-point: completed count, step detection, ratio gate...')
@@ -927,7 +942,7 @@ main().catch((error) => {
   assert.ok(out.endsWith('ERROR: boom exit 1'), 'tail (error) kept')
   // T8: explicit full-log override — marker names the path and how to page it.
   assert.match(out, /Full output \(\d+ chars\) saved to \/tmp\/x\.txt/)
-  assert.match(out, /read it \(with offset to page\) or grep it/)
+  assert.match(out, /use the read or grep tool on that path \(not bash/)
   assert.equal(capBashText('short', 4000), undefined, 'fits: untouched')
 
   // T8 errors mode: a mostly-noise log with error lines in the MIDDLE (far from

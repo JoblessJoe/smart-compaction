@@ -82,7 +82,9 @@ Four tools: `compact_now` and `context_status` are no-argument, `curate` takes i
   and context-window sizes.
 - Ends with a recommended next action: compact now (past the safe point), curate the biggest
   hidden outputs (a batch of stale output is big enough to be worth it), or finish the current
-  step (there is room). So the number comes with what to do about it.
+  step (there is room). So the number comes with what to do about it. It also lists the biggest
+  visible outputs with their ids (`Biggest visible outputs (curate ids): …`), since the model
+  cannot otherwise see an id until a result is masked.
 - Exists because, without it, the model has zero visibility into its own context usage — the
   only prior signal was a vague "if the conversation feels long" in `compact_now`'s own
   description.

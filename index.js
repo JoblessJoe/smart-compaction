@@ -27,7 +27,7 @@ import { selectCompactableRange } from './select-range.js'
 import { completedCount, DEFAULT_SAFE_POINT_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
-import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
+import { biggestVisible, curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
 import { capBashText, supersededReads, toolCallsById, toolNameForCalls } from './reads.js'
 import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
 import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints } from './prompt-trim.js'
@@ -305,6 +305,7 @@ export function apply(ctx, config = {}) {
           safePointRatio: { type: 'number' },
           poolTight: { type: 'boolean' },
           poolOthers: { type: 'integer' },
+          bigOutputs: { type: 'string' },
         },
       },
       render: (_args, value) => [{ type: 'text', text: renderContextStatus(value) }],
@@ -318,10 +319,11 @@ export function apply(ctx, config = {}) {
       const usage = withWindow(usageOf(ctx, session), share?.contextWindow)
       // Attach the plugin's own knobs so the rendered advice matches config.
       const safePointRatio = safeRatio === false ? undefined : safeRatio
-      if (share === undefined) return { ...usage, safePointRatio }
+      const bigOutputs = bigOutputsLine(session, mask)
+      if (share === undefined) return { ...usage, safePointRatio, bigOutputs }
       const running = share.chats.filter(c => c.busy && c.provider === share.target.provider && c.model === share.target.model)
       const { tight } = poolPressure(share.pool, running, share.reserve)
-      return { ...usage, safePointRatio, poolTight: tight, poolOthers: running.length }
+      return { ...usage, safePointRatio, poolTight: tight, poolOthers: running.length, bigOutputs }
     },
   }))
 
@@ -741,6 +743,7 @@ export function apply(ctx, config = {}) {
       maskStale(agent, window ?? contextWindow, true)
       if (!overSafePointRatio(usage(), ratio)) return next()
       if (share) info(`smart-compaction: shared KV pool ${share.pool}, ${share.others} other running chat(s) hold ~${share.othersTokens} tokens; compacting against ${budget}`)
+      info(`smart-compaction: safe-point compaction (${safe ? 'safe point' : 'shared-pool backstop'}, ratio ${ratio})`)
       await compactAgent(ctx, compaction, agent, signal, budget)
     } catch (error) {
       // Never break the turn: core's own pressure trigger is still the backstop.
@@ -807,7 +810,16 @@ function renderContextStatus(value) {
   const head = `~${value.usedTokens.toLocaleString()} / ${value.contextWindow.toLocaleString()} tokens `
     + `used (${value.percentUsed}%)${note}.`
   const action = contextStatusAction(value)
-  return action ? `${head} ${action}` : head
+  const out = action ? `${head} ${action}` : head
+  return value.bigOutputs ? `${out} ${value.bigOutputs}` : out
+}
+
+/** Names the biggest visible outputs so `curate` has ids to work with; '' when none are worth it. */
+export function bigOutputsLine(session, mask) {
+  if (mask === false) return undefined
+  const top = biggestVisible(session, { minChars: mask.minChars, neverMask: mask.neverMask })
+  if (top.length === 0) return undefined
+  return `Biggest visible outputs (curate ids): ${top.map(t => `${t.id} ${t.name ?? 'tool'} ~${t.tokens.toLocaleString()} tok`).join('; ')}.`
 }
 
 /**
