@@ -149,8 +149,8 @@ context, and hiding old output works about as well as a summary at half the cost
 **Bash cap** (`bashMaxChars`, default 4,000; `bashCap`, default `"head-tail"`)
 
 - One `bash`/`job_output` result longer than the cap is cut; the full output is always saved under
-  `$TMPDIR/smart-compaction-output/` and the marker names the file, telling the model to read it
-  (with `offset` to page) or grep it — so nothing is lost and the command is not re-run.
+  `$TMPDIR/smart-compaction-output/` and the marker names the file, telling the model to use the `read` or `grep` tool on it (with `offset` to page) — not
+  `bash`, whose sandbox may have a separate `/tmp` — so nothing is lost and the command is not re-run.
 - `head-tail` keeps the head and the tail (errors and exit codes land at the end).
 - `errors` keeps only the lines that look like failures (regex configurable via
   `bashCapPatterns`) plus the last 50 lines; it is used only when that is smaller than head-tail,
