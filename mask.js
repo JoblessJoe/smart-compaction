@@ -19,7 +19,7 @@
  */
 
 import { originalToolResult, parseSeq } from './recall.js'
-import { toolCallsById, toolNameFor, toolNameForCalls } from './reads.js'
+import { toolCallsById, toolNameForCalls } from './reads.js'
 
 /** Opening of the stale-output marker. */
 export const MASK_TAG = '[smart-compaction: older tool output hidden'
@@ -67,16 +67,6 @@ const DEFAULT_WEIGHT = 1
 /** The re-obtainability weight for a resolved tool name (unknown = cautious). */
 export function weightForName(name) {
   return name === undefined ? DEFAULT_WEIGHT : (RESTORE_WEIGHT[name] ?? DEFAULT_WEIGHT)
-}
-
-/**
- * The re-obtainability weight for a tool result's message. Resolves the tool
- * name through its tool call (results do not carry the name reliably).
- * @param {any} session - `{ surface, eventAt, deriveEventMessage }`.
- * @param {any} message - the tool-result message.
- */
-export function restoreWeight(session, message) {
-  return weightForName(toolNameFor(session, message))
 }
 
 /** Text characters across a tool result's content blocks. */
