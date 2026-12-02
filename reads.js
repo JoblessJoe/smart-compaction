@@ -5,7 +5,10 @@
  *
  * - `capReadText`: a lower, configurable byte cap than dsh's 51,200, cut at a
  *   line boundary with the same kind of footer, so the model pages on with
- *   `offset` instead of losing anything (the file is still on disk).
+ *   `offset` instead of losing anything (the file is still on disk). DORMANT
+ *   since v0.5.0: the delivery-time cap applies to bash/job_output only, and
+ *   `read` results are left to dsh's own cap. Kept (and still unit-tested) in
+ *   case the read cap is ever re-wired.
  * - `supersededReads`: older reads of a file that a later read covers, or a
  *   later `write` replaced. Their content is outdated, and an outdated copy
  *   is exactly what makes a model "remember" code that is no longer there.

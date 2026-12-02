@@ -28,7 +28,7 @@ import { completedCount, DEFAULT_SAFE_POINT_RATIO, finishedStep, overSafePointRa
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
 import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
-import { capBashText, capReadText, supersededReads, toolNameFor } from './reads.js'
+import { capBashText, supersededReads, toolNameFor } from './reads.js'
 import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
 import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { parseSeq, recallToolOutput } from './recall.js'
@@ -114,7 +114,11 @@ function usageOf(ctx, session) {
  *   summaryMaxTokens?: number | false,
  *   mask?: false | Partial<typeof MASK_DEFAULTS>,
  *   maxOutputTokens?: number | false,
- *   readMaxChars?: number | false,
+ *   bashMaxChars?: number | false,
+ *   bashCap?: 'head-tail' | 'errors',
+ *   bashCapPatterns?: string | RegExp,
+ *   adaptive?: boolean | { minSamples?: number },
+ *   summaryHints?: boolean | string,
  *   prompt?: object,
  * }} [config]
  *   - `safePointRatio`: usage fraction (0-1) at which finishing a todo item
@@ -124,7 +128,20 @@ function usageOf(ctx, session) {
  *   - `mask`: batched masking of stale tool output and outdated file reads;
  *     `false` turns it off.
  *   - `maxOutputTokens`: cap on each request's reply reserve; `false` = off. Default 16384.
- *   - `readMaxChars`: cap on one `read` or `bash` result; `false` = off. Default 4000.
+ *   - `bashMaxChars`: cap on one `bash`/`job_output` result (the full output is
+ *     saved to a temp file either way); `false` = off. Default 4000. `read`
+ *     results are no longer capped (v0.5.0).
+ *   - `bashCap`: how the bash cap cuts. `"head-tail"` (default) keeps the head
+ *     and tail; `"errors"` keeps error lines + the last N, falling back to
+ *     head-tail when that is smaller.
+ *   - `bashCapPatterns`: regex (string or RegExp) for the error lines in
+ *     `bashCap: "errors"`. Default matches error|fail|fatal|exception|traceback|✘.
+ *   - `adaptive`: let the mask policy learn from `recall_output` usage (never
+ *     recalled -> mask sooner; recalled >=2x -> keep longer); `false` disables.
+ *     `{ minSamples }` sets the per-class sample floor. Default on, minSamples 3.
+ *   - `summaryHints`: inject a conditional compaction-guidance section into the
+ *     system prompt to steer summaries; `false` disables; a string replaces the
+ *     default text. Default on.
  *   - `prompt`: `{ report, dropSections, sections, maxSectionChars, maxContextChars }`.
  */
 export function apply(ctx, config = {}) {
@@ -404,9 +421,11 @@ export function apply(ctx, config = {}) {
   if (maxOutputTokens !== false && !(Number.isInteger(maxOutputTokens) && maxOutputTokens > 0)) {
     throw new Error(`smart-compaction: maxOutputTokens must be a positive integer, or false (got ${maxOutputTokens})`)
   }
-  const readMaxChars = config.readMaxChars ?? DEFAULT_READ_MAX_CHARS
-  if (readMaxChars !== false && !(Number.isInteger(readMaxChars) && readMaxChars >= 1000)) {
-    throw new Error(`smart-compaction: readMaxChars must be an integer >= 1000, or false (got ${readMaxChars})`)
+  // v0.5.0: the delivery-time cap now applies to bash/job_output only (`read`
+  // results are left to dsh's own 51,200 cap); hence the renamed key.
+  const bashMaxChars = config.bashMaxChars ?? DEFAULT_BASH_MAX_CHARS
+  if (bashMaxChars !== false && !(Number.isInteger(bashMaxChars) && bashMaxChars >= 1000)) {
+    throw new Error(`smart-compaction: bashMaxChars must be an integer >= 1000, or false (got ${bashMaxChars})`)
   }
   // T8: bash cap mode. "head-tail" (default) keeps head + tail; "errors" keeps
   // error lines + the last N (falling back to head-tail when that is smaller).
@@ -582,28 +601,24 @@ export function apply(ctx, config = {}) {
     })
   }
 
-  // --- 5. read cap (see reads.js) -----------------------------------------
-  if (readMaxChars !== false) {
+  // --- 5. bash cap (see reads.js) -----------------------------------------
+  // v0.5.0: caps bash/job_output only. `read` results are left to dsh's own
+  // 51,200 cap (capReadText in reads.js is kept but dormant). The full output
+  // is always saved to a temp file, so nothing is lost.
+  if (bashMaxChars !== false) {
     ctx.on('tools/post-execute', async (exec, result, next) => {
       const decision = await next()
       const isBash = exec.name === 'bash' || exec.name === 'job_output'
-      if ((exec.name !== 'read' && !isBash) || decision?.kind !== 'accept' || decision.value !== undefined) {
-        return decision
-      }
-      if (!isBash && result.isError) return decision
+      if (!isBash || decision?.kind !== 'accept' || decision.value !== undefined) return decision
+      if (result.isError) return decision
       const content = decision.content ?? result.content
       const text = content.filter(b => b?.type === 'text').map(b => b.text).join('\n')
-      let capped
-      if (isBash) {
-        if (text.length <= readMaxChars) return decision
-        const fullPath = saveFullOutput(exec.callId, text)
-        capped = capBashText(text, readMaxChars, fullPath, {
-          mode: bashCap,
-          ...(bashCapPatterns !== undefined ? { patterns: bashCapPatterns } : {}),
-        })
-      } else {
-        capped = capReadText(text, readMaxChars)
-      }
+      if (text.length <= bashMaxChars) return decision
+      const fullPath = saveFullOutput(exec.callId, text)
+      const capped = capBashText(text, bashMaxChars, fullPath, {
+        mode: bashCap,
+        ...(bashCapPatterns !== undefined ? { patterns: bashCapPatterns } : {}),
+      })
       if (capped === undefined) return decision
       return { ...decision, content: [{ type: 'text', text: capped }, ...content.filter(b => b?.type !== 'text')] }
     })
@@ -719,7 +734,7 @@ export function apply(ctx, config = {}) {
 /** Reply reserve per request. Room for reasoning plus a large edit, far below 256k. */
 const DEFAULT_MAX_OUTPUT_TOKENS = 16_384
 /** Cap in characters (~1k tokens) for one `read` or `bash` result, vs dsh's own 51,200 bytes. */
-const DEFAULT_READ_MAX_CHARS = 4_000
+const DEFAULT_BASH_MAX_CHARS = 4_000
 
 const RECALL_DESCRIPTION =
   'Get back the full original text of an older tool output that was hidden to save context. '

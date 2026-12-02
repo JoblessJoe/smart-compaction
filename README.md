@@ -12,12 +12,14 @@
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin that lets the model decide **when** to compact its own context, instead of being cut off mid-task by a blind token threshold.
 
-- **`compact_now`:** compacts at a point the model knows is safe, e.g. right after finishing a todo. Works mid-turn.
-- **`context_status`:** real token usage against the session's actual context window, so the model stops guessing.
+- **`compact_now`:** compacts at a point the model knows is safe, e.g. right after finishing a todo. Works mid-turn. The result lists the recall ids of hidden outputs still in play, so the model knows what it can bring back.
+- **`context_status`:** real token usage against the session's actual context window, so the model stops guessing — plus a recommended next action ("compact now", "curate this output", or "finish the step").
+- **`curate`:** hides one or more big tool outputs the model names, mid-task. Size-gated: it only fires when the freed payload is large enough to be worth a cache break.
 - **Automatic safe-point compaction:** local models rarely call a tool like this on their own, so the plugin also compacts by itself the moment a todo item is marked done and the context is over 80% full. No model decision needed.
-- **Hides old tool output, keeps it recallable:** big tool results more than 4 steps old shrink to a short preview, in batches. `recall_output` brings any of them back word for word. No model call.
+- **Hides old tool output, keeps it recallable:** big tool results more than 4 steps old shrink to a short preview, in batches, cheapest-to-restore first. `recall_output` brings any of them back word for word. No model call. The mask policy adapts: classes the model never recalls are masked sooner, classes it keeps recalling stay visible longer.
 - **Hides outdated file reads:** once a file is read again or rewritten, older copies are hidden, so the model doesn't work from code that is no longer there.
-- **Smaller reply reserve and file reads:** caps the reply reserve at 16k tokens (dsh's DeepSeek adapter defaults to 256k) and one `read` at 4,000 characters, with an `offset` hint to read on.
+- **Smaller reply reserve and bash output:** caps the reply reserve at 16k tokens (dsh's DeepSeek adapter defaults to 256k) and one `bash`/`job_output` result at 4,000 characters (head+tail, or just the error lines in `errors` mode) — the full output is saved under `$TMPDIR` and the marker tells the model exactly where.
+- **Steers compaction summaries:** a small conditional section in the system prompt tells the summarizer to keep task state, decisions, and file/line references — and drop re-derivable payload.
 - **Fixes the early trigger:** dsh's own compaction fires at ~33-45% on 128k local models. The plugin shrinks its reserve so it fires near 80% again.
 - **Shared KV pool aware:** when one local server pool is shared by several chats and subagents (llama.cpp `--kv-unified`), each chat gets a fair share of it and compacts against that, not the whole pool.
 - **Context meter:** replaces dsh's composer ring with one that shows the real window, and a popup of how the shared pool is split between running chats and subagents.
@@ -43,7 +45,8 @@ blind token counter.
 
 ## What it does
 
-Two tools, both no-argument.
+Four tools: `compact_now` and `context_status` are no-argument, `curate` takes ids, and
+`recall_output` takes a single id.
 
 **`compact_now`**
 
@@ -62,6 +65,9 @@ Two tools, both no-argument.
   as any other compaction in the session.
 - No-ops harmlessly (`"Not enough compactable history yet."`) if there isn't enough history yet —
   safe for the model to call speculatively.
+- On success the result lists the recall ids of the hidden outputs still in play and says to use
+  `recall_output` for any of them — the rehydration hint, so a summary that dropped a detail can
+  still get it back.
 
 **`context_status`**
 
@@ -74,9 +80,21 @@ Two tools, both no-argument.
   reads. Nothing is hardcoded: the context-window figure comes from whatever model this
   session is actually routed to, so it's correct unchanged across different models, profiles,
   and context-window sizes.
+- Ends with a recommended next action: compact now (past the safe point), curate the biggest
+  hidden outputs (a batch of stale output is big enough to be worth it), or finish the current
+  step (there is room). So the number comes with what to do about it.
 - Exists because, without it, the model has zero visibility into its own context usage — the
   only prior signal was a vague "if the conversation feels long" in `compact_now`'s own
   description.
+
+**`curate`**
+
+- The model calls it with the ids of big tool outputs it no longer needs, and they are hidden right
+  away — no waiting for a safe point.
+- Size-gated: an id is only dropped when the freed payload is large enough to be worth a cache
+  break (the candidate alone, or the whole batch, reaches ~10% of the window). Anything smaller is
+  skipped and reported, so a mid-task drop never costs more than it saves.
+- Everything it drops is recallable, same as masked output.
 
 **Automatic safe-point compaction**
 
@@ -103,6 +121,12 @@ context, and hiding old output works about as well as a summary at half the cost
 
 - A tool result is stale once 4 newer model steps exist and it has 2,000+ characters.
 - Stale results become their first 300 characters plus a marker with an id.
+- Masked cheapest-to-restore first: a `read` is masked before an equally sized `bash`, because the
+  file is still on disk. Results whose content cannot be re-obtained (default:
+  `ask_user_question`) are never masked.
+- The policy adapts to the model's own behavior (in-memory only; a restart re-learns): a tool
+  class that is never recalled gets masked sooner, one that is recalled repeatedly is kept visible
+  longer. `adaptive: false` turns this off.
 - Runs in one batch once stale output adds up to 10% of the window, not every step. Each rewrite
   of old history makes a local model re-read the prompt from there.
 - Uses dsh's own prune protocol (the one `tool-result-pruner` uses), so the token meter stays exact
@@ -120,10 +144,17 @@ context, and hiding old output works about as well as a summary at half the cost
   same room. dsh's DeepSeek adapter reserves 256,000 by default. The plugin caps it per request and
   never raises a lower value you already set.
 
-**Read + bash cap** (`readMaxChars`, default 4,000; also caps `bash`/`job_output`: head+tail kept, full text saved under `$TMPDIR/smart-compaction-output/`)
+**Bash cap** (`bashMaxChars`, default 4,000; `bashCap`, default `"head-tail"`)
 
-- dsh's `read` returns up to 51,200 bytes (~13k tokens). The plugin cuts longer results at a line
-  boundary and ends them with `Use offset=N to continue.`, so nothing is lost: the file is on disk.
+- One `bash`/`job_output` result longer than the cap is cut; the full output is always saved under
+  `$TMPDIR/smart-compaction-output/` and the marker names the file, telling the model to read it
+  (with `offset` to page) or grep it — so nothing is lost and the command is not re-run.
+- `head-tail` keeps the head and the tail (errors and exit codes land at the end).
+- `errors` keeps only the lines that look like failures (regex configurable via
+  `bashCapPatterns`) plus the last 50 lines; it is used only when that is smaller than head-tail,
+  otherwise head-tail is kept.
+- `read` results are no longer capped (v0.5.0): the file is on disk and dsh's `read` already
+  returns them paged, so a second cap only cost context.
 
 **System prompt** (`prompt`, nothing cut by default)
 
@@ -132,6 +163,11 @@ context, and hiding old output works about as well as a summary at half the cost
   AGENTS.md) trim them. A cut always says what was cut.
 - Tool *schemas* belong to dsh and can't be edited by a plugin. Remove whole tools in the web
   preset editor instead.
+- `summaryHints` (default on): appends a small conditional section — "If you are asked to
+  summarize this conversation: preserve task state, file paths and line references, user decisions,
+  open questions, recall ids; drop re-derivable payloads." It is visible in every request but only
+  fires when a summary is actually requested, and it is appended *after* `prompt` trimming so no
+  trim config can cut it. `false` disables it; a string replaces the default text.
 
 **Not handled: file contents inside old `write`/`edit` calls.** Hiding those means rewriting the
 model's own messages, which dsh guards closely. Not done without testing on a real dsh.
@@ -285,8 +321,8 @@ pnpm install
 node test.js
 ```
 
-`test.js` is a pure unit-test check of the range-selection logic (`select-range.js`) and the
-context-usage summary logic (`context-status.js`) — no live dsh/Ollama session required.
+`test.js` is a pure unit-test check of the plugin's logic (range selection, masking, recall,
+caps, adaptive policy, summary hints, …) — no live dsh/Ollama session required.
 
 ## Configuration
 
@@ -303,8 +339,14 @@ All optional, in your profile's `cordis.patch.yml`:
       previewChars: 300        # preview kept in the mask
       batchRatio: 0.1          # hide in one batch once stale output is this share of the window
       dedupeReads: true        # also hide outdated file reads
+      neverMask: [ask_user_question]  # tool names that are never hidden
     maxOutputTokens: 16384     # reply reserve per request; false = leave as is
-    readMaxChars: 4000         # cap one read/bash result; false = dsh's own 51,200 bytes
+    bashMaxChars: 4000         # cap one bash/job_output result; false = off (read is uncapped)
+    bashCap: head-tail         # "head-tail" or "errors" (keep error lines + last 50)
+    bashCapPatterns: "error|fail|fatal|exception|traceback|✘"  # regex for bashCap: errors
+    adaptive: true             # false = mask policy does not learn from recall_output
+    # adaptive: { minSamples: 3 }   # per-class sample floor before it is trusted
+    summaryHints: true         # false = no compaction-guidance section; a string replaces the default
     prompt:                    # nothing is cut unless set
       report: true             # log section/context sizes once
       dropSections: []         # section names to remove

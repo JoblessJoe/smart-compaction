@@ -1,6 +1,6 @@
-// Runnable check for select-range.js's range-selection logic. Pure unit
-// tests — no live dsh/Ollama session needed, since the function only takes a
-// session-shaped object and a tool-pairing predicate, both faked here.
+// Pure unit tests for the smart-compaction plugin — no live dsh/Ollama session
+// needed, since every function under test only takes a session-shaped object
+// and a tool-pairing predicate, both faked here.
 //
 //   node test.js
 
