@@ -27,7 +27,7 @@ import { selectCompactableRange } from './select-range.js'
 import { completedCount, DEFAULT_SAFE_POINT_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
-import { isMasked, MASK_DEFAULTS, maskResults, staleToolResults } from './mask.js'
+import { curateCandidates, gateCurate, isMasked, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
 import { capBashText, capReadText, supersededReads } from './reads.js'
 import { describeAssembly, trimAssembly } from './prompt-trim.js'
 import { recallToolOutput } from './recall.js'
@@ -320,6 +320,46 @@ export function apply(ctx, config = {}) {
     },
   }))
 
+  ctx.tools.register(defineTool({
+    name: 'curate',
+    description: CURATE_DESCRIPTION,
+    parameters: {
+      ids: {
+        type: 'array',
+        required: true,
+        items: { type: 'string' },
+        description: 'Recall ids to drop now — the numbers from the "[smart-compaction: … Call recall_output with id \\"N\\" …]" markers already visible in context.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          dropped: { type: 'integer', required: true },
+          skipped: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                id: { type: 'string', required: true },
+                reason: { type: 'string', required: true },
+              },
+            },
+          },
+          tokensSaved: { type: 'integer', required: true },
+          recallIds: { type: 'array', items: { type: 'string' } },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: renderCurate(value) }],
+    },
+    async execute(args, exec) {
+      if (!exec.agent) throw new Error('curate requires an owning agent session')
+      return curate(exec.agent, args)
+    },
+  }))
+
   const safeRatio = config.safePointRatio ?? DEFAULT_SAFE_POINT_RATIO
   if (safeRatio !== false && (typeof safeRatio !== 'number' || !(safeRatio > 0 && safeRatio < 1))) {
     throw new Error(`smart-compaction: safePointRatio must be a number between 0 and 1, or false (got ${safeRatio})`)
@@ -404,6 +444,57 @@ export function apply(ctx, config = {}) {
       info(`smart-compaction: hid ${result.masked} old tool outputs (~${result.tokensSaved} tokens); recall_output brings them back`)
     }
     return result
+  }
+
+  /**
+   * Model-callable mid-task drop (the `curate` tool). The model names the
+   * recall ids it has finished with; each is gated on size (`minChars`) and
+   * batch (`batchRatio` × window) so a handful of small drops can't thrash
+   * the prefix cache, then hidden through the same machinery safe-point
+   * masking uses. This is a deliberate cache break — only worth it when the
+   * freed tokens clearly exceed the re-prefill cost.
+   * @returns {{ dropped: number, skipped: { id: string, reason: string }[], tokensSaved: number, recallIds: string[] }}
+   */
+  function curate(agent, args) {
+    if (mask === false) {
+      return {
+        dropped: 0,
+        skipped: (Array.isArray(args?.ids) ? args.ids : []).map(id => ({ id: String(id), reason: 'masking is disabled (mask: false)' })),
+        tokensSaved: 0,
+        recallIds: [],
+      }
+    }
+    const session = agent.session
+    const meter = ctx.get('tokenMeter')
+    const estimate = typeof meter?.estimateMessage === 'function'
+      ? m => meter.estimateMessage(m)
+      : m => Math.ceil(textChars(m?.content) / 4)
+    const { found, skipped } = curateCandidates(session, args?.ids, { minChars: mask.minChars })
+
+    // Batch gate: only pay a cache break when what we free is worth it.
+    const contextWindow = ctx.get('sessionProjections')?.stateOf(session, 'contextPressure')?.contextWindow
+    const batch = contextWindow ? contextWindow * mask.batchRatio : 8192
+    const { toDrop, gated } = gateCurate(found, { batch })
+    for (const seq of gated) {
+      skipped.push({ id: String(seq), reason: 'below the batch gate: not worth a cache break' })
+    }
+
+    const result = toDrop.length === 0
+      ? { masked: 0, tokensSaved: 0 }
+      : maskResults(session, toDrop, {
+        previewChars: mask.previewChars,
+        estimate,
+        freeze: freezeMessage,
+      })
+    if (result.masked > 0) {
+      info(`smart-compaction: curate hid ${result.masked} tool output(s) (~${result.tokensSaved} tokens); recall_output brings them back`)
+    }
+    return {
+      dropped: result.masked,
+      skipped,
+      tokensSaved: result.tokensSaved,
+      recallIds: toDrop.map(c => String(c.seq)),
+    }
   }
 
   // --- 4. reply reserve ---------------------------------------------------
@@ -569,6 +660,19 @@ const RECALL_DESCRIPTION =
   + 'when you actually need the hidden detail again — re-running a cheap command or re-reading '
   + 'a small file region is often better than restoring a huge output.'
 
+const CURATE_DESCRIPTION =
+  'Drop tool outputs you have just finished using, right now, to free context mid-task. Use it '
+  + 'immediately after a large tool result (a long read, a big diff, verbose bash output) whose '
+  + 'content you no longer need verbatim, so the freed space is available for the next step '
+  + 'instead of waiting for a compaction boundary. Pass the recall ids (the numbers from the '
+  + '"[smart-compaction: … Call recall_output with id \\"N\\" …]" markers) of the outputs to drop. '
+  + 'Do NOT use it for results you are still working on, and do NOT use it as a substitute for '
+  + 'compact_now at a task boundary — compact_now is for summarizing old history, curate is for '
+  + 'hiding a specific output you are done with. Small outputs are skipped automatically: each '
+  + 'drop must be large enough that freeing it is worth the one-time prompt-cache re-prefill, so '
+  + 'curating a handful of tiny results is a no-op. Dropped outputs stay recallable via '
+  + 'recall_output.'
+
 const CONTEXT_STATUS_DESCRIPTION =
   'Check real, current context-window usage for this session: tokens used so far and the '
   + 'model\'s actual context-window size, whatever model this session happens to be running. '
@@ -595,6 +699,17 @@ function renderContextStatus(value) {
   const note = value.estimated ? ' (estimated — no confirmed usage sample yet)' : ''
   return `~${value.usedTokens.toLocaleString()} / ${value.contextWindow.toLocaleString()} tokens `
     + `used (${value.percentUsed}%)${note}.`
+}
+
+/** One-line, phone-friendly curate result. */
+function renderCurate(value) {
+  const ids = value.recallIds.length > 0 ? ` (recall ids: ${value.recallIds.join(', ')})` : ''
+  const head = value.dropped > 0
+    ? `Curated: dropped ${value.dropped} output(s), ~${value.tokensSaved.toLocaleString()} tokens freed${ids}.`
+    : 'Curated: nothing dropped.'
+  if (value.skipped.length === 0) return head
+  const skipped = value.skipped.map(s => `${s.id}: ${s.reason}`).join('; ')
+  return `${head} Skipped ${value.skipped.length}: ${skipped}.`
 }
 
 /** Save an uncapped bash output so the model can grep it later; undefined if the write fails. */

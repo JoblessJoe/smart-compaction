@@ -18,6 +18,8 @@
  * test.js can drive them without a running harness.
  */
 
+import { parseSeq } from './recall.js'
+
 /** Opening of the stale-output marker. */
 export const MASK_TAG = '[smart-compaction: older tool output hidden'
 /** Present in every marker this plugin writes; how a hidden result is recognised. */
@@ -96,6 +98,96 @@ export function staleToolResults(session, { afterSteps, minChars }) {
     found.push({ seq: nodes[i], event, message, chars })
   }
   return found.reverse()
+}
+
+/**
+ * The tool-result event `seq` currently lives on as, if any: either the seq
+ * itself (unmasked, directly on the surface) or the replacement that stands
+ * in for it (masked). Walks each surface tool result's `sourceEventSeqs` chain
+ * back, the same way recall does, so a masked id still resolves to the live
+ * message — the one the model actually sees.
+ * @param {any} session - `{ surface: { nodes }, eventAt(seq) }`.
+ * @param {number} seq
+ */
+export function currentSurfaceResult(session, seq) {
+  const nodes = session.surface.nodes
+  if (nodes.includes(seq)) return session.eventAt(seq)
+  for (const nodeSeq of nodes) {
+    let cur = session.eventAt(nodeSeq)
+    for (let hops = 0; hops < 32 && cur?.type === 'tool/result'; hops += 1) {
+      if (cur.seq === seq) return session.eventAt(nodeSeq)
+      const sources = cur.sourceEventSeqs
+      if (!Array.isArray(sources) || sources.length !== 1) break
+      cur = session.eventAt(sources[0])
+    }
+  }
+  return undefined
+}
+
+/**
+ * Resolve explicit recall ids to the tool results the `curate` tool should
+ * drop. Unlike `staleToolResults` there is no age gate: the model names what
+ * it has consumed, so a result that is still fresh on the surface is a valid
+ * target. The size floor (`minChars`) applies to what is still visible — a
+ * result that is already masked is already gone (its original stays in the
+ * append-only log for `recall_output`), so there is nothing left to free.
+ * @param {any} session - `{ surface: { nodes }, eventAt(seq), deriveEventMessage(event) }`.
+ * @param {unknown[]} ids - recall ids, one per id visible in a marker.
+ * @param {{ minChars?: number }} [options]
+ * @returns {{ found: { seq: number, event: any, message: any, chars: number }[],
+ *   skipped: { id: string, reason: string }[] }}
+ */
+export function curateCandidates(session, ids, { minChars = 0 } = {}) {
+  const found = []
+  const skipped = []
+  for (const raw of Array.isArray(ids) ? ids : []) {
+    const id = String(raw)
+    const seq = parseSeq(raw)
+    if (seq === undefined) {
+      skipped.push({ id, reason: 'not a recall id' })
+      continue
+    }
+    const event = currentSurfaceResult(session, seq)
+    if (event === undefined) {
+      skipped.push({ id, reason: `no tool result at seq ${seq}` })
+      continue
+    }
+    const message = session.deriveEventMessage(event)
+    if (!message || !Array.isArray(message.content) || message.isError) {
+      skipped.push({ id, reason: 'not a restorable tool result' })
+      continue
+    }
+    if (isMasked(message.content)) {
+      skipped.push({ id, reason: 'already hidden' })
+      continue
+    }
+    const chars = textChars(message.content)
+    if (chars < minChars) {
+      skipped.push({ id, reason: 'below minChars' })
+      continue
+    }
+    found.push({ seq: event.seq, event, message, chars })
+  }
+  return { found, skipped }
+}
+
+/**
+ * The anti-thrashing gate for `curate`: a mid-task drop re-prefills the prompt
+ * from the first changed byte, so it is only worth it when the freed payload is
+ * large. Per the spec a candidate is dropped when it is big enough on its own
+ * (`chars >= batch`) or when the whole call frees enough at once
+ * (`total >= batch`); otherwise it is gated out as "not worth a cache break".
+ * @param {{ seq: number, chars: number }[]} found - curateCandidates() `found`.
+ * @param {{ batch: number }} options - `batchRatio` × window (or the 8k fallback).
+ * @returns {{ toDrop: { seq: number, chars: number }[], gated: number[] }} - `gated` is the
+ *   seqs kept out of the drop, in input order.
+ */
+export function gateCurate(found, { batch }) {
+  const total = found.reduce((sum, c) => sum + c.chars, 0)
+  const batchCleared = total >= batch
+  const toDrop = found.filter(c => batchCleared || c.chars >= batch)
+  const gated = found.filter(c => !batchCleared && c.chars < batch).map(c => c.seq)
+  return { toDrop, gated }
 }
 
 /**

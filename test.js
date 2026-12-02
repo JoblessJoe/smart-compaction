@@ -11,7 +11,7 @@ import { findStale } from './trim.js'
 import { completedCount, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { tunedConfig } from './engine-tune.js'
-import { isMasked, MASK_TAG, maskResults, staleToolResults } from './mask.js'
+import { curateCandidates, gateCurate, isMasked, MASK_TAG, maskResults, staleToolResults, textChars } from './mask.js'
 import { capReadText, readRange, supersededReads } from './reads.js'
 import { trimAssembly } from './prompt-trim.js'
 import { originalToolResult, recallToolOutput } from './recall.js'
@@ -337,6 +337,67 @@ async function main() {
     assert.equal(recallToolOutput(session, '1').text, big)
     assert.equal(recallToolOutput(session, 'nope').found, false)
     assert.equal(recallToolOutput(session, '0').found, false, 'system message is not a tool result')
+  }
+
+  console.log('curate: resolves ids, size-gates, batch-gates, masks via recall machinery...')
+  {
+    const big = 'x'.repeat(5000) // 5000 chars
+    const med = 'y'.repeat(3000) // 3000 chars
+    const small = 'z'.repeat(500) // 500 chars (below minChars 2000)
+    const session = makeLiveSession([
+      { type: 'system/message' }, // seq 0
+      toolResult(big), // seq 1
+      step, // seq 2
+      toolResult(med), // seq 3
+      step, // seq 4
+      toolResult(small), // seq 5
+      step, // seq 6
+    ])
+
+    // Resolution: valid ids found; unknown / non-id / below-minChars skipped, no crash.
+    const { found, skipped } = curateCandidates(session, ['1', '3', '5', '99', 'abc'], { minChars: 2000 })
+    assert.deepEqual(found.map(c => c.seq), [1, 3], 'big + medium resolved')
+    assert.deepEqual(
+      skipped.map(s => s.reason),
+      ['below minChars', 'no tool result at seq 99', 'not a recall id'],
+      'small + unknown + non-id each skipped with a reason',
+    )
+
+    // Batch gate: total 8000 over gate 6000 -> both drop; all under gate -> no-op.
+    assert.deepEqual(gateCurate(found, { batch: 6000 }).toDrop.map(c => c.seq), [1, 3], 'total over gate: all drop')
+    assert.deepEqual(gateCurate(found, { batch: 8001 }), { toDrop: [], gated: [1, 3] }, 'all under gate: no-op')
+    // Per-message gate: a single big result clears the gate on its own; a
+    // single small one never does.
+    assert.deepEqual(gateCurate([{ seq: 1, chars: 5000 }], { batch: 4000 }).toDrop.map(c => c.seq), [1], 'one big result drops')
+    assert.deepEqual(gateCurate([{ seq: 5, chars: 500 }], { batch: 2000 }), { toDrop: [], gated: [5] }, 'one small result gated')
+
+    // Happy path: gate passes, maskResults hides both, recall still restores.
+    const { toDrop } = gateCurate(found, { batch: 6000 })
+    const result = maskResults(session, toDrop, {
+      previewChars: 100,
+      estimate: m => Math.ceil(textChars(m.content) / 4),
+      freeze: m => m,
+    })
+    assert.equal(result.masked, 2)
+    assert.ok(result.tokensSaved > 1500)
+    // Surface now points at replacements citing the original seqs.
+    const masked1 = session.eventAt(session.surface.nodes[1]).data.message.content[0].text
+    assert.ok(masked1.includes(MASK_TAG) && masked1.includes('id "1"'))
+    const masked3 = session.eventAt(session.surface.nodes[3]).data.message.content[0].text
+    assert.ok(masked3.includes(MASK_TAG) && masked3.includes('id "3"'))
+    // Recall restores the original, and a curate of an already-hidden id is skipped.
+    assert.equal(recallToolOutput(session, '1').text, big)
+    assert.equal(recallToolOutput(session, '3').text, med)
+    const again = curateCandidates(session, ['1'], { minChars: 2000 })
+    assert.equal(again.found.length, 0)
+    assert.equal(again.skipped[0].reason, 'already hidden')
+
+    // Result schema shape (what the tool returns).
+    const schemaResult = { dropped: result.masked, skipped, tokensSaved: result.tokensSaved, recallIds: toDrop.map(c => String(c.seq)) }
+    assert.equal(typeof schemaResult.dropped, 'number')
+    assert.equal(typeof schemaResult.tokensSaved, 'number')
+    assert.deepEqual(schemaResult.recallIds, ['1', '3'])
+    assert.ok(schemaResult.skipped.every(s => typeof s.id === 'string' && typeof s.reason === 'string'))
   }
 
   console.log('reads: range parse and line-boundary cap...')
