@@ -15,7 +15,7 @@
  * @module dsh-compact-now
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
@@ -751,6 +751,8 @@ export function apply(ctx, config = {}) {
 const DEFAULT_MAX_OUTPUT_TOKENS = 16_384
 /** Cap in characters (~1k tokens) for one `read` or `bash` result, vs dsh's own 51,200 bytes. */
 const DEFAULT_BASH_MAX_CHARS = 4_000
+/** How long a saved full bash output survives in $TMPDIR before it is reaped. */
+export const FULL_OUTPUT_MAX_AGE_MS = 48 * 60 * 60 * 1000
 /** Max recall ids a single `curate` call will process; extras are reported, not silently dropped. */
 export const CURATE_MAX_IDS = 20
 /** Max entries in the in-memory recall log; the oldest are evicted when it grows past this. */
@@ -930,11 +932,52 @@ function renderCurate(value) {
   return `${head} Skipped ${value.skipped.length}: ${skipped}.`
 }
 
+/**
+ * Reap saved full bash outputs older than `maxAgeMs` from `dir`. Each
+ * `saveFullOutput` reaps, so the dedicated $TMPDIR directory can't grow without
+ * bound (a session that never ends would otherwise leave one file per capped
+ * bash call forever). Only regular files are touched; a missing or unreadable
+ * directory is a no-op. Returns the count removed; errors on individual files
+ * are ignored (a stale file we can't unlink is not worth breaking a save over).
+ * @param {string} dir
+ * @param {{ maxAgeMs?: number, now?: number }} [options]
+ * @returns {number} files removed
+ */
+export function reapFullOutputDir(dir, { maxAgeMs = FULL_OUTPUT_MAX_AGE_MS, now = Date.now() } = {}) {
+  let removed = 0
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const path = join(dir, entry.name)
+    let stat
+    try {
+      stat = statSync(path)
+    } catch {
+      continue
+    }
+    if (now - stat.mtimeMs > maxAgeMs) {
+      try {
+        rmSync(path, { force: true })
+        removed += 1
+      } catch {
+        /* leave a stale file we can't delete; keep saving */
+      }
+    }
+  }
+  return removed
+}
+
 /** Save an uncapped bash output so the model can grep it later; undefined if the write fails. */
 function saveFullOutput(callId, text) {
   try {
     const dir = join(tmpdir(), 'smart-compaction-output')
     mkdirSync(dir, { recursive: true })
+    reapFullOutputDir(dir)
     const file = join(dir, `${String(callId).replace(/[^\w.-]/g, '_')}.txt`)
     writeFileSync(file, text)
     return file

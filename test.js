@@ -5,6 +5,9 @@
 //   node test.js
 
 import assert from 'node:assert/strict'
+import { mkdtempSync, utimesSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { summarizeContextUsage } from './context-status.js'
 import { selectCompactableRange } from './select-range.js'
 import { findStale } from './trim.js'
@@ -17,7 +20,7 @@ import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSu
 import { originalToolResult, recallToolOutput } from './recall.js'
 import { compactRange } from './compact.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
-import { contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES } from './index.js'
+import { contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS } from './index.js'
 
 /**
  * A tiny append-only session double: events by seq, a surface of seqs, and
@@ -727,6 +730,31 @@ async function main() {
     pruneRecallLog(lru, 2)
     assert.ok(lru.has(1), 'recently-read-back id survives eviction')
     assert.equal(lru.size, 2)
+  }
+
+  console.log('bash: $TMPDIR full-output dir is reaped by age...')
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'sc-reap-test-'))
+    const fresh = join(dir, 'fresh.txt')
+    const stale = join(dir, 'stale.txt')
+    const other = join(dir, 'other.txt')
+    writeFileSync(fresh, 'fresh')
+    writeFileSync(stale, 'stale')
+    // A newer file in the same dir must be left alone.
+    writeFileSync(other, 'x')
+    const now = Date.now()
+    // Age the stale file past the max, keep the others current.
+    utimesSync(stale, new Date(now - FULL_OUTPUT_MAX_AGE_MS - 1000), new Date(now - FULL_OUTPUT_MAX_AGE_MS - 1000))
+    utimesSync(fresh, new Date(now - 1000), new Date(now - 1000))
+    utimesSync(other, new Date(now - 1000), new Date(now - 1000))
+    const removed = reapFullOutputDir(dir, { now })
+    assert.equal(removed, 1, 'only the stale file removed')
+    assert.ok(!existsSync(stale), 'stale file gone')
+    assert.ok(existsSync(fresh), 'fresh file kept')
+    assert.ok(existsSync(other), 'newer file kept')
+    // Reaping again is a no-op (nothing left to remove).
+    assert.equal(reapFullOutputDir(dir, { now }), 0)
+    rmSync(dir, { recursive: true, force: true })
   }
 
   console.log('reads: range parse and line-boundary cap...')
