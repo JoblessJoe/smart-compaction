@@ -28,7 +28,7 @@ import { completedCount, DEFAULT_SAFE_POINT_RATIO, finishedStep, overSafePointRa
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
 import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
-import { capBashText, supersededReads, toolNameFor } from './reads.js'
+import { capBashText, supersededReads, toolCallsById, toolNameForCalls } from './reads.js'
 import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
 import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { parseSeq, recallToolOutput } from './recall.js'
@@ -522,9 +522,12 @@ export function apply(ctx, config = {}) {
     })
     if (result.masked > 0) {
       // T6: remember what we just hid (name + recall count) so the policy can
-      // learn from whether the model asks for it back.
+      // learn from whether the model asks for it back. Stale candidates carry
+      // .name, but outdated reads don't — build the call map once so the
+      // fallback doesn't re-scan the surface per candidate (O(n²) → O(n)).
+      const calls = toolCallsById(session)
       for (const c of candidates) {
-        const name = c.name ?? toolNameFor(session, c.message)
+        const name = c.name ?? toolNameForCalls(calls, c.message)
         if (name !== undefined) recallLog.set(c.seq, { name, count: 0, masked: true })
       }
       pruneRecallLog(recallLog)
@@ -835,14 +838,19 @@ export function contextStatusAction(value) {
  */
 export function parseAdaptiveConfig(value) {
   if (value === false) return { enabled: false, minSamples: ADAPTIVE_DEFAULT_MIN_SAMPLES }
+  const isPlainObject = value !== null && typeof value === 'object' && !Array.isArray(value)
+  // Absent (undefined), `true`, or a plain object are valid; anything else —
+  // e.g. a YAML string "false", a number, an array — is a config error, not
+  // silently "on by default" (matches the strictness of the other parsers).
+  if (value !== undefined && value !== true && !isPlainObject) {
+    throw new Error(`smart-compaction: adaptive must be true, false, or { minSamples } (got ${Array.isArray(value) ? 'array' : typeof value})`)
+  }
   let minSamples = ADAPTIVE_DEFAULT_MIN_SAMPLES
-  if (value !== null && typeof value === 'object') {
-    if (value.minSamples !== undefined) {
-      if (!Number.isInteger(value.minSamples) || value.minSamples < 1) {
-        throw new Error(`smart-compaction: adaptive.minSamples must be a positive integer (got ${value.minSamples})`)
-      }
-      minSamples = value.minSamples
+  if (isPlainObject && value.minSamples !== undefined) {
+    if (!Number.isInteger(value.minSamples) || value.minSamples < 1) {
+      throw new Error(`smart-compaction: adaptive.minSamples must be a positive integer (got ${value.minSamples})`)
     }
+    minSamples = value.minSamples
   }
   return { enabled: true, minSamples }
 }
