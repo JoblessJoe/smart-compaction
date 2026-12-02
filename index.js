@@ -373,10 +373,11 @@ export function apply(ctx, config = {}) {
       ids: {
         type: 'array',
         required: true,
-        minItems: 1,
-        maxItems: CURATE_MAX_IDS,
         items: { type: 'string' },
-        description: `Recall ids to drop now — the numbers from the "[smart-compaction: … Call recall_output with id \\"N\\" …]" markers already visible in context (at most ${CURATE_MAX_IDS} per call).`,
+        // The per-call cap is enforced at runtime by splitCurateIds (the value
+        // schema DSL does not support minItems/maxItems, so the limit lives in
+        // the description, not the schema).
+        description: `Recall ids to drop now — the numbers from the "[smart-compaction: … Call recall_output with id \\"N\\" …]" markers already visible in context (at most ${CURATE_MAX_IDS} per call; extras are reported back, not dropped silently).`,
       },
     },
     output: {
