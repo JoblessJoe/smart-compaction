@@ -17,6 +17,7 @@ import { trimAssembly } from './prompt-trim.js'
 import { originalToolResult, recallToolOutput } from './recall.js'
 import { compactRange } from './compact.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
+import { contextStatusAction } from './index.js'
 
 /**
  * A tiny append-only session double: events by seq, a surface of seqs, and
@@ -172,6 +173,24 @@ async function main() {
       surfaceTokens: 100,
     })
     assert.equal(result.usedTokens, 0)
+  }
+
+  console.log('12b) context_status: ratio -> ONE concrete next action (incl. shared-pool)...')
+  {
+    const v = (extra) => ({ available: true, contextWindow: 10_000, usedTokens: 5_000, percentUsed: 50, ...extra })
+    // Past the safe point -> compact_now.
+    assert.match(contextStatusAction(v({ safePointRatio: 0.4, percentUsed: 95 })), /compact_now/, 'past safe point -> compact_now')
+    assert.match(contextStatusAction(v({ safePointRatio: 0.4, percentUsed: 95 })), /95% of window/, 'states the ratio')
+    // Under the safe point -> room to finish the step.
+    assert.match(contextStatusAction(v({ safePointRatio: 0.4, percentUsed: 30 })), /you have room/, 'under safe point -> room')
+    assert.doesNotMatch(contextStatusAction(v({ safePointRatio: 0.4, percentUsed: 30 })), /compact_now/, 'no compact_now under the point')
+    // No safe point (ratio disabled) but the shared pool is tight -> curate.
+    assert.match(contextStatusAction(v({ poolTight: true, poolOthers: 3 })), /pool is tight/, 'tight pool -> curate')
+    assert.match(contextStatusAction(v({ poolTight: true, poolOthers: 3 })), /curate/, 'points at curate')
+    assert.match(contextStatusAction(v({ poolTight: true, poolOthers: 3 })), /2 other chats/, 'names the other chats')
+    // No safe point, pool fine (or unknown) -> room.
+    assert.match(contextStatusAction(v({ poolTight: false })), /you have room/, 'pool fine -> room')
+    assert.match(contextStatusAction(v({})), /you have room/, 'nothing actionable -> still one line')
   }
 
   console.log('safe-point: completed count, step detection, ratio gate...')

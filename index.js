@@ -279,6 +279,9 @@ export function apply(ctx, config = {}) {
           usedTokens: { type: 'integer' },
           percentUsed: { type: 'number' },
           estimated: { type: 'boolean' },
+          safePointRatio: { type: 'number' },
+          poolTight: { type: 'boolean' },
+          poolOthers: { type: 'integer' },
         },
       },
       render: (_args, value) => [{ type: 'text', text: renderContextStatus(value) }],
@@ -287,7 +290,15 @@ export function apply(ctx, config = {}) {
       if (!exec.agent) {
         throw new Error('context_status requires an owning agent session')
       }
-      return withWindow(usageOf(ctx, exec.agent.session), (await poolShare(exec.agent.session))?.contextWindow)
+      const session = exec.agent.session
+      const share = await poolShare(session)
+      const usage = withWindow(usageOf(ctx, session), share?.contextWindow)
+      // Attach the plugin's own knobs so the rendered advice matches config.
+      const safePointRatio = safeRatio === false ? undefined : safeRatio
+      if (share === undefined) return { ...usage, safePointRatio }
+      const running = share.chats.filter(c => c.busy && c.provider === share.target.provider && c.model === share.target.model)
+      const { tight } = poolPressure(share.pool, running, share.reserve)
+      return { ...usage, safePointRatio, poolTight: tight, poolOthers: running.length }
     },
   }))
 
@@ -697,8 +708,32 @@ function renderContextStatus(value) {
       + 'known yet (no model request has completed yet).'
   }
   const note = value.estimated ? ' (estimated — no confirmed usage sample yet)' : ''
-  return `~${value.usedTokens.toLocaleString()} / ${value.contextWindow.toLocaleString()} tokens `
+  const head = `~${value.usedTokens.toLocaleString()} / ${value.contextWindow.toLocaleString()} tokens `
     + `used (${value.percentUsed}%)${note}.`
+  const action = contextStatusAction(value)
+  return action ? `${head} ${action}` : head
+}
+
+/**
+ * T3: turn the numbers into ONE concrete next step, so the model never has to
+ * guess what the percentage means for it. Uses the plugin's own knobs
+ * (`safePointRatio`) and, when there is no safe point, the shared-pool pressure
+ * that the plugin already budgets against.
+ * @returns a short "Next: …" sentence, or '' when nothing actionable is known.
+ */
+export function contextStatusAction(value) {
+  const ratio = value.safePointRatio
+  if (typeof ratio === 'number') {
+    if (value.percentUsed >= ratio * 100) {
+      return `Next: call compact_now — you are past the safe point (${value.percentUsed}% of window).`
+    }
+    return 'Next: you have room — finish the current step, then check again after a task boundary.'
+  }
+  if (value.poolTight) {
+    const others = value.poolOthers && value.poolOthers > 1 ? ` (${value.poolOthers - 1} other chat${value.poolOthers - 1 > 1 ? 's' : ''} sharing the pool)` : ''
+    return `Next: the shared KV pool is tight${others} — prefer curate on consumed outputs over growing context.`
+  }
+  return 'Next: you have room — finish the current step.'
 }
 
 /** One-line, phone-friendly curate result. */
