@@ -30,7 +30,7 @@ import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
 import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
 import { capBashText, capReadText, supersededReads, toolNameFor } from './reads.js'
 import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
-import { describeAssembly, trimAssembly } from './prompt-trim.js'
+import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { parseSeq, recallToolOutput } from './recall.js'
 import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
 
@@ -409,6 +409,10 @@ export function apply(ctx, config = {}) {
     throw new Error(`smart-compaction: readMaxChars must be an integer >= 1000, or false (got ${readMaxChars})`)
   }
   const prompt = { report: true, ...(config.prompt ?? {}) }
+  // T7: steer the compaction summary by injecting a conditional guidance
+  // section into the system prompt. Default on; `false` disables; a string
+  // replaces the default text.
+  const summaryHints = parseSummaryHints(config.summaryHints)
   const warn = msg => (ctx.logger?.warn ?? console.warn).call(ctx.logger ?? console, msg)
   const info = msg => (ctx.logger?.info ?? console.log).call(ctx.logger ?? console, msg)
 
@@ -604,7 +608,9 @@ export function apply(ctx, config = {}) {
           info(`smart-compaction: system prompt ${line}`)
         }
       }
-      return trimAssembly(out, prompt)
+      const trimmed = trimAssembly(out, prompt)
+      // T7: append AFTER trimming so no prompt.trim config can cut it.
+      return summaryHints ? withSummaryHints(trimmed, summaryHints) : trimmed
     } catch {
       return out
     }
@@ -793,6 +799,19 @@ export function parseAdaptiveConfig(value) {
 /** Values of the T6 recall log Map, as the array `adaptiveMasking` expects. */
 function recallLogEntries(log) {
   return [...log.values()]
+}
+
+/**
+ * Parse the T7 `summaryHints` config: `true`/`undefined` -> default text,
+ * `false` -> off, a non-empty string -> custom text.
+ * @returns {string | null} the guidance text to inject, or `null` to disable.
+ */
+export function parseSummaryHints(value) {
+  if (value === false || value === undefined || value === true) {
+    return value === false ? null : DEFAULT_SUMMARY_HINTS
+  }
+  if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  throw new Error(`smart-compaction: summaryHints must be true, false, or a non-empty string (got ${typeof value})`)
 }
 
 /** Turn a per-class afterSteps multiplier into concrete per-class thresholds. */

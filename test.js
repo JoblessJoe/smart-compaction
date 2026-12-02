@@ -13,7 +13,7 @@ import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { tunedConfig } from './engine-tune.js'
 import { curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, MASK_TAG, maskResults, staleToolResults, textChars } from './mask.js'
 import { capReadText, readRange, supersededReads } from './reads.js'
-import { trimAssembly } from './prompt-trim.js'
+import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { originalToolResult, recallToolOutput } from './recall.js'
 import { compactRange } from './compact.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
@@ -473,6 +473,40 @@ async function main() {
     assert.equal(base.length, 1, 'at the base gate the read is a candidate')
     const doubled = staleToolResults(sAge, { afterSteps: 4, minChars: 2000, neverMask: [], afterStepsByName: { read: 8 } })
     assert.equal(doubled.length, 0, 'at the doubled gate the read is kept visible')
+  }
+
+  console.log('15) T7: summaryHints — compaction guidance section injected after trim...')
+  {
+    const { parseSummaryHints } = await import('./index.js')
+
+    // Config parsing.
+    assert.equal(parseSummaryHints(true), DEFAULT_SUMMARY_HINTS, 'true -> default text')
+    assert.equal(parseSummaryHints(undefined), DEFAULT_SUMMARY_HINTS, 'undefined -> default text')
+    assert.equal(parseSummaryHints(false), null, 'false -> off')
+    assert.equal(parseSummaryHints('  Keep X. '), 'Keep X.', 'string -> trimmed custom text')
+    assert.throws(() => parseSummaryHints('   '), /non-empty string/, 'blank string rejected')
+    assert.throws(() => parseSummaryHints(42), /summaryHints/, 'number rejected')
+
+    // Section injection: appended once, idempotent on repeat, replaces an
+    // earlier instance of the same section.
+    const assembly = { sections: [{ name: 'persona', text: 'You are helpful.' }], contexts: [] }
+    const withDefault = withSummaryHints(assembly, DEFAULT_SUMMARY_HINTS)
+    assert.equal(withDefault.sections.length, 2, 'one section added')
+    assert.equal(withDefault.sections.at(-1).name, SUMMARY_HINTS_SECTION_NAME, 'guidance section is appended')
+    assert.equal(withDefault.sections.at(-1).text, DEFAULT_SUMMARY_HINTS, 'default text used')
+    assert.equal(assembly.sections.length, 1, 'input assembly untouched (pure)')
+
+    const again = withSummaryHints(withDefault, 'Custom guidance.')
+    assert.equal(again.sections.length, 2, 're-injection replaces, not duplicates')
+    assert.equal(again.sections.at(-1).text, 'Custom guidance.', 'custom text respected')
+
+    // The section survives a prompt.trim config that cuts other sections:
+    // trim first (drops persona, caps everything), THEN append the hints.
+    const trimmed = trimAssembly(assembly, { dropSections: ['persona'], maxSectionChars: 10 })
+    const final = withSummaryHints(trimmed, DEFAULT_SUMMARY_HINTS)
+    assert.equal(final.sections.filter(s => s.name === 'persona').length, 0, 'persona dropped by trim')
+    assert.equal(final.sections.at(-1).name, SUMMARY_HINTS_SECTION_NAME, 'hints survive trim')
+    assert.equal(final.sections.at(-1).text, DEFAULT_SUMMARY_HINTS, 'hints not cut')
   }
 
   console.log('curate: resolves ids, size-gates, batch-gates, masks via recall machinery...')
