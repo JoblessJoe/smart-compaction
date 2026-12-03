@@ -1,6 +1,6 @@
 {
   "name": "smart-compaction",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "dsh plugin: a compact_now tool letting the model trigger compaction itself at a safe point, plus a context_status tool so it can check real token usage against its context window, instead of only the automatic token-threshold trigger.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/smart-compaction",
@@ -92,8 +92,8 @@
   },
   "devDependencies": {
     "@deepseek-ai/dsh-compaction": "0.0.1-rc.5",
-    "@deepseek-ai/dsh-llm": "0.0.1-rc.1",
-    "@deepseek-ai/dsh-tools": "0.0.1-rc.1"
+    "@deepseek-ai/dsh-llm": "0.0.1-rc.5",
+    "@deepseek-ai/dsh-tools": "0.0.1-rc.5"
   },
   "exports": {
     ".": "./index.js",
