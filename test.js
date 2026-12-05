@@ -19,6 +19,7 @@ import { capReadText, readRange, supersededReads } from './reads.js'
 import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { originalToolResult, recallToolOutput } from './recall.js'
 import { compactRange } from './compact.js'
+import { nextNudge } from './nudge.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
 import { bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision } from './index.js'
 
@@ -979,4 +980,17 @@ main().catch((error) => {
   assert.equal(BASH_ERROR_LINE_PATTERN.test('all good'), false, 'default skips clean lines')
   assert.equal(BASH_ERROR_TAIL_LINES, 50, 'default tail line count')
   console.log('bash cap ok (head-tail + errors)')
+}
+
+{
+  const o = { threshold: 0.8, within: 0.15, step: 0.05 }
+  const st = { level: -1 }
+  assert.equal(nextNudge(st, 60, o), undefined, 'below band: silent')
+  assert.match(nextNudge(st, 66, o), /66%.*compact_now/, 'enters band: nudge')
+  assert.equal(nextNudge(st, 68, o), undefined, 'same band: silent')
+  assert.match(nextNudge(st, 71, o), /71%/, 'next step: nudge')
+  assert.match(nextNudge(st, 82, o), /past the 80%/, 'past threshold says so')
+  assert.equal(nextNudge(st, 30, o), undefined, 'after compaction: silent')
+  assert.match(nextNudge(st, 66, o), /66%/, 're-armed after compaction')
+  console.log('nudge ok')
 }

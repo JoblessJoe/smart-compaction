@@ -32,6 +32,7 @@ import { capBashText, supersededReads, toolCallsById, toolNameForCalls } from '.
 import { ADAPTIVE_DEFAULT_MIN_SAMPLES, adaptiveMasking } from './adaptive.js'
 import { DEFAULT_SUMMARY_HINTS, describeAssembly, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { parseSeq, recallToolOutput } from './recall.js'
+import { NUDGE_DEFAULTS, nextNudge } from './nudge.js'
 import { poolPressure, SHARED_BACKSTOP_RATIO, sharedWindow, withWindow } from './shared-pool.js'
 
 export const name = 'tool-compact-now'
@@ -44,19 +45,13 @@ export const name = 'tool-compact-now'
 export const inject = ['tools']
 
 const DESCRIPTION =
-  'Voluntarily compact older conversation history now, at a point you know is safe: '
-  + 'right after finishing a concrete step (e.g. just marked a todo item completed), '
-  + 'never mid-edit or with unfinished work pending. Use this instead of waiting to be '
-  + 'interrupted by automatic compaction. Do not decide this only by checking whether usage '
-  + 'is already past a fixed percentage — that is still reactive, and a step that turns out '
-  + 'bigger than expected can blow past a comfortable-looking number mid-step. Before '
-  + 'starting the next step, weigh how much room is left against what that step will '
-  + 'actually cost (a big file read, a long diff, a subagent dispatch); if it is not clearly '
-  + 'going to fit with room to spare, call this now even while usage still looks moderate. '
-  + 'Compacting a little early costs nothing; running out mid-step loses exactly the context '
-  + 'that step needed. Call context_status first if unsure how much room is actually left. '
-  + 'Harmless to call speculatively either way — it no-ops if there is not enough history to '
-  + 'compact yet.'
+  'Compact older conversation history, only when your current job is finished (e.g. a todo '
+  + 'item just completed, nothing in progress) AND usage is high: roughly 65% of the window or '
+  + 'more, or a reminder told you to. Do NOT call it at low or moderate usage — context is '
+  + 'useful, and a summary loses detail you may still need (goals, exact paths, rules). '
+  + 'Never mid-edit or with unfinished work. Exception: if the very next step is huge (a big '
+  + 'file read, a subagent dispatch) and clearly will not fit in the room left, compact first. '
+  + 'Call context_status first if unsure. It no-ops if there is not enough history to compact.'
 
 /**
  * Compact the largest safe span of `agent`'s history. Shared by the
@@ -119,8 +114,12 @@ function usageOf(ctx, session) {
  *   bashCapPatterns?: string | RegExp,
  *   adaptive?: boolean | { minSamples?: number },
  *   summaryHints?: boolean | string,
+ *   nudge?: false | { threshold?: number, within?: number, step?: number },
  *   prompt?: object,
  * }} [config]
+ *   - `nudge`: reminders appended to tool results as usage nears `threshold`
+ *     (default `safePointRatio`): from `threshold - within` (0.15), every `step`
+ *     (0.05). The model decides; `false` turns it off.
  *   - `safePointRatio`: usage fraction (0-1) at which finishing a todo item
  *     compacts automatically; `false` turns it off. Default 0.8.
  *   - `summaryMaxTokens`: headroom and summary cap forced onto the live
@@ -707,6 +706,31 @@ export function apply(ctx, config = {}) {
     })
   }
 
+  // --- 8. nudges (see nudge.js) ------------------------------------------
+  // Tell the model when it is close to the threshold; it picks the moment.
+  if (config.nudge !== false) {
+    const n = { ...NUDGE_DEFAULTS, threshold: safeRatio === false ? DEFAULT_SAFE_POINT_RATIO : safeRatio, ...(config.nudge ?? {}) }
+    if (!(n.threshold > 0 && n.threshold < 1 && n.within > 0 && n.within < n.threshold && n.step > 0)) {
+      throw new Error('smart-compaction: nudge needs 0 < threshold < 1, 0 < within < threshold, step > 0')
+    }
+    const nudgeState = new WeakMap()
+    ctx.on('tools/post-execute', async (exec, result, next) => {
+      const decision = await next()
+      try {
+        if (!exec.agent || exec.name === 'compact_now' || exec.name === 'context_status') return decision
+        if (decision?.kind !== 'accept' || decision.value !== undefined || result?.isError) return decision
+        const content = decision.content ?? result?.content
+        if (!Array.isArray(content)) return decision
+        let st = nudgeState.get(exec.agent)
+        if (!st) nudgeState.set(exec.agent, st = { level: -1 })
+        const text = nextNudge(st, usageOf(ctx, exec.agent.session).percentUsed, n)
+        return text ? { ...decision, content: [...content, { type: 'text', text }] } : decision
+      } catch {
+        return decision
+      }
+    })
+  }
+
   // `prepend`: everything here must land before compaction-basic's own
   // pre-step pressure check, so that check sees the tuned config and the
   // masked history (same ordering trick as dsh-compaction-policy).
@@ -792,10 +816,8 @@ const CONTEXT_STATUS_DESCRIPTION =
   + 'left is enough for the next step specifically (a big file read, a long diff, a subagent '
   + 'dispatch), not just whether percentUsed has crossed some fixed number — a step that '
   + 'turns out larger than expected can still blow past a comfortable-looking percentage. '
-  + 'When in doubt, call compact_now before starting that next step rather than after it runs '
-  + 'into trouble: as a hard backstop, treat anything past roughly 70-90% (depending on '
-  + 'profile config) as reason enough on its own, but do not wait for that number if the next '
-  + 'step alone looks likely to use it up. Harmless to call anytime — read-only, never '
+  + 'Compact only when the job is done and usage is high (roughly 65%+, or past the safe '
+  + 'point, or a reminder says so) — not at moderate usage; context is useful. Harmless to call anytime — read-only, never '
   + 'modifies the session.'
 
 function renderContextStatus(value) {
