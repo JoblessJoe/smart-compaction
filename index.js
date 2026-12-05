@@ -756,7 +756,14 @@ export function apply(ctx, config = {}) {
         if (!Array.isArray(content)) return decision
         let st = nudgeState.get(exec.agent)
         if (!st) nudgeState.set(exec.agent, st = { level: -1 })
-        const text = nextNudge(st, usageOf(ctx, exec.agent.session).percentUsed, n)
+        // A finished todo item is the "job done" boundary; below the threshold only that nudges.
+        let boundary = false
+        if (exec.name === 'todo_write') {
+          const done = completedCount(exec.arguments)
+          boundary = finishedStep(st.done, done)
+          st.done = done
+        }
+        const text = nextNudge(st, usageOf(ctx, exec.agent.session).percentUsed, n, boundary)
         return text ? { ...decision, content: [...content, { type: 'text', text }] } : decision
       } catch {
         return decision

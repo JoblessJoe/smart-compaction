@@ -15,7 +15,7 @@ A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plug
 **What you get**
 
 - **Agent-controlled compaction:** the agent can compact (`compact_now`) when a job is done, and check how full its context is (`context_status`).
-- **Reminders near the limit:** as usage nears the threshold, the agent gets a short note on its tool results. It decides whether now is the right time.
+- **Reminders at the right moment:** when the agent finishes a todo item with usage near the threshold, it gets a one-line note. Past the threshold the note repeats every 5%. The agent decides.
 - **Automatic backup:** if the agent doesn't compact, the plugin does it for them after a finished todo, once usage is past your threshold (default 80%).
 - **Old tool output hidden, not lost:** big old results shrink to a preview. The agent can bring any of them back (`recall_output`) or hide more itself (`curate`).
 - **Smaller bash output:** very long command output is cut, and the full text is saved to a file.

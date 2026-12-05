@@ -992,5 +992,9 @@ main().catch((error) => {
   assert.match(nextNudge(st, 82, o), /past the 80%/, 'past threshold says so')
   assert.equal(nextNudge(st, 30, o), undefined, 'after compaction: silent')
   assert.match(nextNudge(st, 66, o), /66%/, 're-armed after compaction')
+  const b = { level: -1 }
+  assert.equal(nextNudge(b, 70, o, false), undefined, 'mid-task below threshold: silent')
+  assert.match(nextNudge(b, 70, o, true), /70%/, 'job boundary below threshold: nudge')
+  assert.match(nextNudge(b, 81, o, false), /81%/, 'past threshold nudges anywhere')
   console.log('nudge ok')
 }
