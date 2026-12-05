@@ -1,7 +1,7 @@
 {
   "name": "smart-compaction",
-  "version": "0.5.12",
-  "description": "Lets the AI agent decide when to compact its own context, so it is not cut off mid-task by a blind token limit. Adds compaction tools, reminders near the limit, hiding of old tool output, and a settings page.",
+  "version": "0.5.13",
+  "description": "Keeps your AI chat from filling up. The model compacts its own memory when a job is done, not at a random moment mid-task.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/smart-compaction",
   "type": "module",
@@ -42,7 +42,7 @@
   "dshhub": {
     "schemaVersion": 1,
     "displayName": "Smart Compaction",
-    "summary": "Lets the agent choose when to compact its context instead of being cut off mid-task. Reminders near the limit, old tool output hidden but recallable, and a settings page.",
+    "summary": "Keeps your AI chat from filling up. The model compacts its memory after a finished job, with automatic backups and settings.",
     "categories": [
       "Sessions & Messages",
       "Tools & Capabilities"

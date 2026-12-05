@@ -10,14 +10,16 @@
   <a href="https://github.com/awesome-dsh-plugin/awesome-dsh-plugin"><img src="https://img.shields.io/badge/awesome-dsh--plugin-fc60a8" alt="listed on awesome-dsh-plugin"></a>
 </p>
 
-Lets the AI agent decide **when** to compact its own context, instead of being cut off mid-task by a fixed token limit. A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin.
+**Keeps your AI chat from running out of memory, without cutting it off mid-task.**
 
-- **Agent compacts when a job is done** (`compact_now`) and can check usage (`context_status`).
-- **One-line reminder** when a finished job nears the threshold. The agent decides.
-- **Automatic backup** at 80% after a finished job, and 85% at any step.
-- **Old tool output hidden, not lost.** The agent can bring it back (`recall_output`).
-- **Long bash output cut**, full text saved to a file.
-- **Settings:** change all of this below, or see [DETAILS.md](DETAILS.md).
+Long chats fill up the model's memory. Normally dsh then squeezes the chat at a random moment, and the model can lose track of what it was doing. This plugin lets the model do it at a good moment instead, after it finishes a job.
+
+- **It tells the model how full the chat is** and nudges it when a finished job nears the limit. The model decides.
+- **If the model doesn't, the plugin does it** at a safe moment (default 80% full), and always before the chat is completely full (85%).
+- **Old, bulky results get shrunk**, but the model can bring any of them back.
+- **Very long command output is trimmed**, with the full text saved to a file.
+
+Everything can be changed below under **Settings**. Technical details: [DETAILS.md](DETAILS.md).
 
 ```bash
 npx @deepseek-ai/dsh plugin --profile web add smart-compaction
