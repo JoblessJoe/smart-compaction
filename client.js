@@ -212,7 +212,8 @@ window.__ModuleLoader__.load({
 
     // ---- Settings card (Plugins -> smart-compaction) ----------------------
     // Fields save through dsh's own config form; a missing key = default.
-    const NS = 'smart-compaction';
+    const NS = 'smart-compaction'; // package name: keys the Plugins page slot
+    const ENTRY = 'tool-compact-now'; // Host entry id (cordis.patch.yml): keys the config form
     const D = { safe: 0.8, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
     const SCSS = `
 .scs{display:flex;flex-direction:column;gap:16px;max-width:620px;color:var(--dsw-alias-label-primary);font-size:14px}
@@ -331,9 +332,9 @@ window.__ModuleLoader__.load({
       // Settings card; skipped quietly where the host has no config forms.
       if (ctx.configForms) {
         ctx.effect(() => {
-          const form = ctx.configForms.get(NS);
+          const form = ctx.configForms.get(ENTRY);
           const View = p => (p.view === 'summary' ? null : h(SettingsCard, { form }));
-          return ctx.configForms.whileServed([NS], () => {
+          return ctx.configForms.whileServed([ENTRY], () => {
             const off = ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key: NS }, View));
             return () => off();
           });
