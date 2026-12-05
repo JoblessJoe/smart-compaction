@@ -1,6 +1,6 @@
 {
   "name": "smart-compaction",
-  "version": "0.5.11",
+  "version": "0.5.12",
   "description": "Lets the AI agent decide when to compact its own context, so it is not cut off mid-task by a blind token limit. Adds compaction tools, reminders near the limit, hiding of old tool output, and a settings page.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/smart-compaction",
@@ -82,7 +82,8 @@
     "icon.svg",
     "shared-pool.js",
     "client.js",
-    "nudge.js"
+    "nudge.js",
+    "DETAILS.md"
   ],
   "scripts": {
     "test": "node test.js"
