@@ -1,6 +1,6 @@
 {
   "name": "smart-compaction",
-  "version": "0.5.16",
+  "version": "0.5.17",
   "description": "Keeps your AI chat from filling up. The model compacts its own memory when a job is done, not at a random moment mid-task.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/smart-compaction",
