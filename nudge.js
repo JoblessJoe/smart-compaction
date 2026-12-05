@@ -22,6 +22,6 @@ export function nextNudge(state, percentUsed, { threshold, within, step }) {
   state.level = level
   const t = Math.round(threshold * 100)
   const past = percentUsed >= t ? ` — past the ${t}% threshold` : ` (compaction threshold ${t}%)`
-  return `[context ${percentUsed}% used${past}. If your current job is finished, call compact_now now; `
-    + 'if you are mid-task, keep going and finish first. Your call.]'
+  return `[context ${percentUsed}% used${past}. Nothing is wrong: keep working normally and don't skip or shorten work to save space. `
+    + 'When your current job is finished, call compact_now to free room. Do not compact mid-task.]'
 }
