@@ -216,11 +216,11 @@ window.__ModuleLoader__.load({
     const ENTRY = 'tool-compact-now'; // Host entry id (cordis.patch.yml): keys the config form
     const D = { safe: 0.8, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
     const SCSS = `
-.scs{display:flex;flex-direction:column;gap:16px;max-width:620px;color:var(--dsw-alias-label-primary);font-size:14px}
-.scs-card{background:var(--dsw-alias-settings-card-fill);border:1px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl,12px);padding:16px 18px;display:flex;flex-direction:column;gap:14px}
-.scs-h{font-size:15px;font-weight:600;margin:0}
+.scs{display:flex;flex-direction:column;gap:24px;width:100%;color:var(--dsw-alias-label-primary);font-size:14px}
+.scs-card{display:flex;flex-direction:column;gap:0}
+.scs-h{font-size:15px;font-weight:600;margin:0 0 6px}
 .scs-hint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:1.45;display:block}
-.scs-item{display:flex;gap:16px;align-items:center;justify-content:space-between}
+.scs-item{display:flex;gap:16px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid var(--dsw-alias-border-l4)}
 .scs-item b{font-weight:500;display:block}
 .scs-num{width:84px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;text-align:right}
 .scs-sw{flex:none;width:36px;height:20px;border-radius:999px;border:0;padding:2px;cursor:pointer;background:var(--dsw-alias-border-l2)}
