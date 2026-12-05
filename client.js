@@ -216,19 +216,24 @@ window.__ModuleLoader__.load({
     const ENTRY = 'tool-compact-now'; // Host entry id (cordis.patch.yml): keys the config form
     const D = { safe: 0.8, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
     const SCSS = `
-.scs{display:flex;flex-direction:column;gap:24px;width:100%;color:var(--dsw-alias-label-primary);font-size:14px}
-.scs-card{display:flex;flex-direction:column;gap:0}
-.scs-h{font-size:15px;font-weight:600;margin:0 0 6px}
-.scs-hint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:1.45;display:block}
-.scs-item{display:flex;gap:16px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid var(--dsw-alias-border-l4)}
+.scs{display:flex;flex-direction:column;gap:28px;width:100%;color:var(--dsw-alias-label-primary);font-size:14px}
+.scs-card{display:flex;flex-direction:column;gap:2px}
+.scs-h{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary);margin:0 0 8px 12px}
+.scs-item{display:flex;gap:16px;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:10px;transition:background .12s}
+.scs-item:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .scs-item b{font-weight:500;display:block}
-.scs-num{width:84px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;text-align:right}
-.scs-sw{flex:none;width:36px;height:20px;border-radius:999px;border:0;padding:2px;cursor:pointer;background:var(--dsw-alias-border-l2)}
+.scs-hint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:1.4;display:block}
+.scs-numw{display:inline-flex;align-items:center;gap:6px;color:var(--dsw-alias-label-tertiary);font-size:13px}
+.scs-num{width:76px;font:inherit;font-variant-numeric:tabular-nums;padding:6px 10px;border-radius:8px;border:1px solid transparent;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);text-align:right}
+.scs-num:hover:not(:disabled){border-color:var(--dsw-alias-border-l3)}
+.scs-num:focus{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-1px}
+.scs-num:disabled{opacity:.4}
+.scs-sw{flex:none;width:38px;height:22px;border-radius:999px;border:0;padding:2px;cursor:pointer;background:var(--dsw-alias-border-l2);transition:background .15s}
 .scs-sw[aria-checked=true]{background:var(--dsw-alias-state-business-primary)}
-.scs-sw span{display:block;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}
+.scs-sw span{display:block;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}
 .scs-sw[aria-checked=true] span{transform:translateX(16px)}
-.scs-bar{position:sticky;bottom:0;display:flex;gap:12px;align-items:center;justify-content:flex-end;padding:10px 0}
-.scs-btn{font:inherit;font-size:13px;border-radius:8px;padding:7px 14px;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary)}
+.scs-bar{position:sticky;bottom:0;display:flex;gap:12px;align-items:center;justify-content:flex-end;padding:12px 0;background:linear-gradient(transparent,var(--dsw-alias-bg-layer-1) 40%)}
+.scs-btn{font:inherit;font-size:13px;border-radius:999px;padding:7px 18px;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary)}
 .scs-btn.primary{background:var(--dsw-alias-button-primary-fill);border-color:transparent;color:var(--dsw-alias-label-primary-foreground)}
 .scs-btn:disabled{opacity:.5}
 .scs-err{color:var(--dsw-alias-state-error-primary);font-size:13px}`;
@@ -239,8 +244,9 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'scs-item' }, h('div', null, h('b', null, p.label), p.hint ? h('span', { className: 'scs-hint' }, p.hint) : null), p.children);
     }
     function Num(p) {
-      return h('input', { type: 'number', className: 'scs-num', value: p.value, min: p.min, max: p.max, step: p.step || 1, disabled: p.disabled,
+      const input = h('input', { type: 'number', className: 'scs-num', value: p.value, min: p.min, max: p.max, step: p.step || 1, disabled: p.disabled,
         onChange: e => p.set(e.target.value === '' ? '' : Number(e.target.value)) });
+      return p.unit ? h('span', { className: 'scs-numw' }, input, p.unit) : input;
     }
     function SettingsCard({ form }) {
       const snap = React.useSyncExternalStore(fn => form.subscribe(fn), () => form.getSnapshot());
@@ -285,29 +291,29 @@ window.__ModuleLoader__.load({
           h(Row, { label: 'Compact by itself', hint: '' },
             h(Toggle, { on: val('auto'), set: set('auto'), label: 'Compact by itself' })),
           h(Row, { label: 'Threshold (% of window)', hint: 'Default 80' },
-            h(Num, { value: val('safe'), min: 20, max: 95, set: set('safe'), disabled: !val('auto') })),
+            h(Num, { value: val('safe'), min: 20, max: 95, unit: '%', set: set('safe'), disabled: !val('auto') })),
           h(Row, { label: 'Emergency compaction', hint: 'Any step, even mid-task' },
             h(Toggle, { on: val('hardOn'), set: set('hardOn'), label: 'Emergency compaction' })),
           h(Row, { label: 'Emergency level (% of window)', hint: 'Default 85' },
-            h(Num, { value: val('hard'), min: 50, max: 98, set: set('hard'), disabled: !val('hardOn') })),
+            h(Num, { value: val('hard'), min: 50, max: 98, unit: '%', set: set('hard'), disabled: !val('hardOn') })),
           h(Row, { label: 'Remind the agent', hint: 'One-line note; the agent decides' },
             h(Toggle, { on: val('nudge'), set: set('nudge'), label: 'Remind the agent' })),
           h(Row, { label: 'First reminder (% before threshold)', hint: 'Default 15' },
-            h(Num, { value: val('within'), min: 2, max: 50, set: set('within'), disabled: !val('nudge') })),
+            h(Num, { value: val('within'), min: 2, max: 50, unit: '%', set: set('within'), disabled: !val('nudge') })),
           h(Row, { label: 'Repeat every (%)', hint: '' },
-            h(Num, { value: val('step'), min: 1, max: 25, set: set('step'), disabled: !val('nudge') }))),
+            h(Num, { value: val('step'), min: 1, max: 25, unit: '%', set: set('step'), disabled: !val('nudge') }))),
         h('section', { className: 'scs-card' },
           h('h3', { className: 'scs-h' }, 'Save context'),
           h(Row, { label: 'Hide old tool output', hint: 'Recallable by the agent' },
             h(Toggle, { on: val('mask'), set: set('mask'), label: 'Hide old tool output' })),
           h(Row, { label: 'Old after (steps)', hint: '' },
-            h(Num, { value: val('after'), min: 1, max: 50, set: set('after'), disabled: !val('mask') })),
+            h(Num, { value: val('after'), min: 1, max: 50, unit: ' steps', set: set('after'), disabled: !val('mask') })),
           h(Row, { label: 'Only if bigger than (characters)', hint: '' },
-            h(Num, { value: val('minChars'), min: 100, step: 100, set: set('minChars'), disabled: !val('mask') })),
+            h(Num, { value: val('minChars'), min: 100, step: 100, unit: ' chars', set: set('minChars'), disabled: !val('mask') })),
           h(Row, { label: 'Cut long bash output', hint: 'Full text saved to a file' },
             h(Toggle, { on: val('bashOn'), set: set('bashOn'), label: 'Cut long bash output' })),
           h(Row, { label: 'Bash limit (characters)', hint: '' },
-            h(Num, { value: val('bash'), min: 500, step: 500, set: set('bash'), disabled: !val('bashOn') }))),
+            h(Num, { value: val('bash'), min: 500, step: 500, unit: ' chars', set: set('bash'), disabled: !val('bashOn') }))),
         h('section', { className: 'scs-card' },
           h('h3', { className: 'scs-h' }, 'Summaries'),
           h(Row, { label: 'Guide the summary', hint: '' },
