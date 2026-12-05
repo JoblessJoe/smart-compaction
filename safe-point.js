@@ -13,6 +13,9 @@
 /** Default usage fraction at which a finished todo item triggers compaction. */
 export const DEFAULT_SAFE_POINT_RATIO = 0.8
 
+/** Default usage fraction at which ANY step compacts (no safe point needed). */
+export const HARD_BACKSTOP_RATIO = 0.85
+
 /**
  * Number of completed items in a `todo_write` argument list (0 on bad input).
  * @param {unknown} args

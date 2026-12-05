@@ -329,6 +329,7 @@ All optional, in your profile's `cordis.patch.yml`:
 - id: tool-compact-now
   config:
     safePointRatio: 0.8        # compact after a finished todo past this; false = off
+    hardRatio: 0.85            # compact at ANY step past this, even mid-task; false = off
     nudge:                     # reminder on tool results near the threshold; false = off
       threshold: 0.8           # default: safePointRatio
       within: 0.15             # start this far below the threshold

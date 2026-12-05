@@ -25,7 +25,7 @@ import { freezeMessage } from '@deepseek-ai/dsh-llm'
 import { compactRange } from './compact.js'
 import { summarizeContextUsage } from './context-status.js'
 import { selectCompactableRange } from './select-range.js'
-import { completedCount, DEFAULT_SAFE_POINT_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
+import { completedCount, DEFAULT_SAFE_POINT_RATIO, HARD_BACKSTOP_RATIO, finishedStep, overSafePointRatio } from './safe-point.js'
 import { corePolicy, headroomCappedTrigger } from './headroom.js'
 import { DEFAULT_SUMMARY_MAX_TOKENS, tunedConfig } from './engine-tune.js'
 import { biggestVisible, curateCandidates, gateCurate, isMasked, liveRecallIds, MASK_DEFAULTS, maskResults, staleToolResults, textChars } from './mask.js'
@@ -52,6 +52,8 @@ export const inject = ['tools']
  */
 const off = schema => z.union([z.const(false), schema])
 export const Config = z.object({
+  hardRatio: off(z.number().min(0.5).max(0.98))
+    .description('Compact at ANY step past this share of the window, even mid-task. Default 0.85; false = off.'),
   safePointRatio: off(z.number().min(0.2).max(0.95))
     .description('Compact on its own once usage passes this share of the window and a job just finished. Default 0.8; false = never.'),
   nudge: off(z.object({
@@ -139,6 +141,7 @@ function usageOf(ctx, session) {
  * @param {import('@deepseek-ai/cordis').Context} ctx
  * @param {{
  *   safePointRatio?: number | false,
+ *   hardRatio?: number | false,
  *   summaryMaxTokens?: number | false,
  *   mask?: false | Partial<typeof MASK_DEFAULTS>,
  *   maxOutputTokens?: number | false,
@@ -446,6 +449,11 @@ export function apply(ctx, config = {}) {
   const safeRatio = config.safePointRatio ?? DEFAULT_SAFE_POINT_RATIO
   if (safeRatio !== false && (typeof safeRatio !== 'number' || !(safeRatio > 0 && safeRatio < 1))) {
     throw new Error(`smart-compaction: safePointRatio must be a number between 0 and 1, or false (got ${safeRatio})`)
+  }
+  // Hard backstop: past this share, compact at ANY step (no safe point needed), so a chat never fills up.
+  const hardRatio = config.hardRatio ?? HARD_BACKSTOP_RATIO
+  if (hardRatio !== false && (typeof hardRatio !== 'number' || !(hardRatio > 0 && hardRatio < 1))) {
+    throw new Error(`smart-compaction: hardRatio must be a number between 0 and 1, or false (got ${hardRatio})`)
   }
   const summaryMaxTokens = config.summaryMaxTokens ?? DEFAULT_SUMMARY_MAX_TOKENS
   if (summaryMaxTokens !== false && !(Number.isInteger(summaryMaxTokens) && summaryMaxTokens > 0)) {
@@ -795,7 +803,7 @@ export function apply(ctx, config = {}) {
     if (!compaction) return next()
     try {
       const share = await poolShare(agent.session)
-      const ratio = safe ? safeRatio : share ? SHARED_BACKSTOP_RATIO : undefined
+      const ratio = safe ? safeRatio : share ? SHARED_BACKSTOP_RATIO : hardRatio === false ? undefined : hardRatio
       if (ratio === undefined) return next()
       const window = share?.contextWindow
       // On a shared pool, the reply/summary room comes out of this chat's window too.
@@ -807,7 +815,7 @@ export function apply(ctx, config = {}) {
       maskStale(agent, window ?? contextWindow, true)
       if (!overSafePointRatio(usage(), ratio)) return next()
       if (share) info(`smart-compaction: shared KV pool ${share.pool}, ${share.others} other running chat(s) hold ~${share.othersTokens} tokens; compacting against ${budget}`)
-      info(`smart-compaction: safe-point compaction (${safe ? 'safe point' : 'shared-pool backstop'}, ratio ${ratio})`)
+      info(`smart-compaction: safe-point compaction (${safe ? 'safe point' : share ? 'shared-pool backstop' : 'hard backstop'}, ratio ${ratio})`)
       await compactAgent(ctx, compaction, agent, signal, budget)
     } catch (error) {
       // Never break the turn: core's own pressure trigger is still the backstop.
