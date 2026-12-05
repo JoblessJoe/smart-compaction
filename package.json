@@ -1,7 +1,7 @@
 {
   "name": "smart-compaction",
-  "version": "0.5.2",
-  "description": "dsh plugin: a compact_now tool letting the model trigger compaction itself at a safe point, plus a context_status tool so it can check real token usage against its context window, instead of only the automatic token-threshold trigger.",
+  "version": "0.5.3",
+  "description": "Lets the AI agent decide when to compact its own context, so it is not cut off mid-task by a blind token limit. Adds compaction tools, reminders near the limit, hiding of old tool output, and a settings page.",
   "icon": "./icon.svg",
   "homepage": "https://joblessjoe.com/smart-compaction",
   "type": "module",
@@ -33,14 +33,16 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
       ]
     }
   },
   "dshhub": {
     "schemaVersion": 1,
     "displayName": "Smart Compaction",
-    "summary": "Gives the model a compact_now tool so it can trigger compaction itself at a safe point, plus a context_status tool to check real token usage against its context window, instead of only being interrupted by the automatic token-threshold trigger.",
+    "summary": "Lets the agent choose when to compact its context instead of being cut off mid-task. Reminders near the limit, old tool output hidden but recallable, and a settings page.",
     "categories": [
       "Sessions & Messages",
       "Tools & Capabilities"
@@ -79,7 +81,8 @@
     "cordis.patch.yml",
     "icon.svg",
     "shared-pool.js",
-    "client.js"
+    "client.js",
+    "nudge.js"
   ],
   "scripts": {
     "test": "node test.js"
@@ -88,7 +91,8 @@
     "@deepseek-ai/cordis": "^4.0.0",
     "@deepseek-ai/dsh-compaction": ">=0.2.0-rc.2",
     "@deepseek-ai/dsh-llm": ">=0.2.0-rc.2",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2"
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2",
+    "@deepseek-ai/schemastery": "*"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-compaction": "0.0.1-rc.5",

@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import z from '@deepseek-ai/schemastery'
 import { freezeMessage } from '@deepseek-ai/dsh-llm'
 import { compactRange } from './compact.js'
 import { summarizeContextUsage } from './context-status.js'
@@ -43,6 +44,38 @@ export const name = 'tool-compact-now'
 // instead, same as core's own optional-sibling-service pattern
 // (compaction-basic's own `toolResultPruner` lookup).
 export const inject = ['tools']
+
+/**
+ * Settings, as the Plugins page sees them. Every key is optional: a missing
+ * key means "use the default", and `false` (where allowed) means "off". Extra
+ * keys (`prompt`, …) stay legal so hand-edited profiles keep working.
+ */
+const off = schema => z.union([z.const(false), schema])
+export const Config = z.object({
+  safePointRatio: off(z.number().min(0.2).max(0.95))
+    .description('Compact on its own once usage passes this share of the window and a job just finished. Default 0.8; false = never.'),
+  nudge: off(z.object({
+    threshold: z.number().min(0.2).max(0.95),
+    within: z.number().min(0.02).max(0.5),
+    step: z.number().min(0.01).max(0.25),
+  }).description('Reminders to the agent as usage nears the threshold. threshold defaults to safePointRatio.'))
+    .description('Reminders to the agent near the threshold. false = off.'),
+  mask: off(z.object({
+    afterSteps: z.natural().min(1),
+    minChars: z.natural().min(100),
+    previewChars: z.natural().min(0),
+    batchRatio: z.number().min(0.01).max(0.5),
+    dedupeReads: z.boolean(),
+    neverMask: z.array(z.string()),
+  }).description('Hide old tool output.')).description('Hide old, big tool output (recallable). false = never.'),
+  bashMaxChars: off(z.natural().min(500)).description('Cut one bash result longer than this. Default 4000; false = no cap.'),
+  bashCap: z.union([z.const('head-tail'), z.const('errors')]).description('How a long bash result is cut.'),
+  bashCapPatterns: z.string().description('Regex for error lines when bashCap is "errors".'),
+  maxOutputTokens: off(z.natural().min(1024)).description('Reply reserve per request. Default 16384; false = leave as is.'),
+  summaryMaxTokens: off(z.natural().min(1024)).description('Compaction headroom and summary cap. Default 16384; false = leave the engine alone.'),
+  adaptive: z.union([z.boolean(), z.object({ minSamples: z.natural().min(1) })]).description('Learn from recall_output which output is safe to hide sooner.'),
+  summaryHints: z.union([z.boolean(), z.string()]).description('Add a short hint telling the summarizer what to keep. false = off.'),
+})
 
 const DESCRIPTION =
   'Compact older conversation history, only when your current job is finished (e.g. a todo '

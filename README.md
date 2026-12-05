@@ -10,20 +10,19 @@
   <a href="https://github.com/awesome-dsh-plugin/awesome-dsh-plugin"><img src="https://img.shields.io/badge/awesome-dsh--plugin-fc60a8" alt="listed on awesome-dsh-plugin"></a>
 </p>
 
-A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin that lets the model decide **when** to compact its own context, instead of being cut off mid-task by a blind token threshold.
+A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) plugin that lets the AI agent **choose when to compact its own context**, instead of being cut off in the middle of a task by a fixed token limit.
 
-- **`compact_now`:** compacts at a point the model knows is safe, e.g. right after finishing a todo. Works mid-turn. The result lists the recall ids of hidden outputs still in play, so the model knows what it can bring back.
-- **`context_status`:** real token usage against the session's actual context window, so the model stops guessing — plus a recommended next action ("compact now", "curate this output", or "finish the step").
-- **`curate`:** hides one or more big tool outputs the model names, mid-task. Size-gated: it only fires when the freed payload is large enough to be worth a cache break.
-- **Automatic safe-point compaction:** local models rarely call a tool like this on their own, so the plugin also compacts by itself the moment a todo item is marked done and the context is over 80% full. No model decision needed.
-- **Hides old tool output, keeps it recallable:** big tool results more than 4 steps old shrink to a short preview, in batches, cheapest-to-restore first. `recall_output` brings any of them back word for word. No model call. The mask policy adapts: classes the model never recalls are masked sooner, classes it keeps recalling stay visible longer.
-- **Hides outdated file reads:** once a file is read again or rewritten, older copies are hidden, so the model doesn't work from code that is no longer there.
-- **Smaller reply reserve and bash output:** caps the reply reserve at 16k tokens (dsh's DeepSeek adapter defaults to 256k) and one `bash`/`job_output` result at 4,000 characters (head+tail, or just the error lines in `errors` mode) — the full output is saved under `$TMPDIR` and the marker tells the model exactly where.
-- **Steers compaction summaries:** a small conditional section in the system prompt tells the summarizer to keep task state, decisions, and file/line references — and drop re-derivable payload.
-- **Fixes the early trigger:** dsh's own compaction fires at ~33-45% on 128k local models. The plugin shrinks its reserve so it fires near 80% again.
-- **Shared KV pool aware:** when one local server pool is shared by several chats and subagents (llama.cpp `--kv-unified`), each chat gets a fair share of it and compacts against that, not the whole pool.
-- **Context meter:** replaces dsh's composer ring with one that shows the real window, and a popup of how the shared pool is split between running chats and subagents.
-- **No core changes:** built only on dsh's public compaction APIs.
+**What you get**
+
+- **Agent-controlled compaction:** the agent can compact (`compact_now`) when a job is done, and check how full its context is (`context_status`).
+- **Reminders near the limit:** as usage nears the threshold, the agent gets a short note on its tool results. It decides whether now is the right time.
+- **Automatic backup:** if the agent doesn't compact, the plugin does it for them after a finished todo, once usage is past your threshold (default 80%).
+- **Old tool output hidden, not lost:** big old results shrink to a preview. The agent can bring any of them back (`recall_output`) or hide more itself (`curate`).
+- **Smaller bash output:** very long command output is cut, and the full text is saved to a file.
+- **Better summaries:** the summarizer is told to keep goals, decisions and file paths.
+- **Fixes dsh's early trigger:** dsh alone compacts at 33-45% on 128k local models. With this plugin it happens near 80%.
+- **Shared-memory aware:** if several chats share one local model's memory (llama.cpp `--kv-unified`), each one compacts against its fair share.
+- **Settings page:** change the threshold, reminders and limits under **Plugins → smart-compaction**.
 
 ```bash
 npx @deepseek-ai/dsh plugin --profile web add smart-compaction

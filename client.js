@@ -210,6 +210,109 @@ window.__ModuleLoader__.load({
         open ? (createPortal ? createPortal(panel, document.body) : panel) : null);
     }
 
+    // ---- Settings card (Plugins -> smart-compaction) ----------------------
+    // Fields save through dsh's own config form; a missing key = default.
+    const NS = 'smart-compaction';
+    const D = { safe: 0.8, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
+    const SCSS = `
+.scs{display:flex;flex-direction:column;gap:16px;max-width:620px;color:var(--dsw-alias-label-primary);font-size:14px}
+.scs-card{background:var(--dsw-alias-settings-card-fill);border:1px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl,12px);padding:16px 18px;display:flex;flex-direction:column;gap:14px}
+.scs-h{font-size:15px;font-weight:600;margin:0}
+.scs-hint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:1.45;display:block}
+.scs-item{display:flex;gap:16px;align-items:center;justify-content:space-between}
+.scs-item b{font-weight:500;display:block}
+.scs-num{width:84px;font:inherit;padding:6px 8px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;text-align:right}
+.scs-sw{flex:none;width:36px;height:20px;border-radius:999px;border:0;padding:2px;cursor:pointer;background:var(--dsw-alias-border-l2)}
+.scs-sw[aria-checked=true]{background:var(--dsw-alias-state-business-primary)}
+.scs-sw span{display:block;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s}
+.scs-sw[aria-checked=true] span{transform:translateX(16px)}
+.scs-bar{position:sticky;bottom:0;display:flex;gap:12px;align-items:center;justify-content:flex-end;padding:10px 0}
+.scs-btn{font:inherit;font-size:13px;border-radius:8px;padding:7px 14px;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary)}
+.scs-btn.primary{background:var(--dsw-alias-button-primary-fill);border-color:transparent;color:var(--dsw-alias-label-primary-foreground)}
+.scs-btn:disabled{opacity:.5}
+.scs-err{color:var(--dsw-alias-state-error-primary);font-size:13px}`;
+    function Toggle(p) {
+      return h('button', { type: 'button', role: 'switch', 'aria-checked': !!p.on, 'aria-label': p.label, className: 'scs-sw', onClick: () => p.set(!p.on) }, h('span'));
+    }
+    function Row(p) {
+      return h('div', { className: 'scs-item' }, h('div', null, h('b', null, p.label), h('span', { className: 'scs-hint' }, p.hint)), p.children);
+    }
+    function Num(p) {
+      return h('input', { type: 'number', className: 'scs-num', value: p.value, min: p.min, max: p.max, step: p.step || 1, disabled: p.disabled,
+        onChange: e => p.set(e.target.value === '' ? '' : Number(e.target.value)) });
+    }
+    function SettingsCard({ form }) {
+      const snap = React.useSyncExternalStore(fn => form.subscribe(fn), () => form.getSnapshot());
+      const v = (snap && snap.value) || {};
+      // Draft of the flat values the card edits; null = untouched.
+      const live = {
+        auto: v.safePointRatio !== false, safe: Math.round((typeof v.safePointRatio === 'number' ? v.safePointRatio : D.safe) * 100),
+        nudge: v.nudge !== false, within: Math.round(((v.nudge && v.nudge.within) || D.within) * 100), step: Math.round(((v.nudge && v.nudge.step) || D.step) * 100),
+        mask: v.mask !== false, after: (v.mask && v.mask.afterSteps) || D.after, minChars: (v.mask && v.mask.minChars) || D.minChars,
+        bashOn: v.bashMaxChars !== false, bash: typeof v.bashMaxChars === 'number' ? v.bashMaxChars : D.bash,
+        hints: v.summaryHints !== false, adaptive: v.adaptive !== false,
+      };
+      const [draft, setDraft] = React.useState({});
+      const [note, setNote] = React.useState('');
+      const [busy, setBusy] = React.useState(false);
+      const val = k => (k in draft ? draft[k] : live[k]);
+      const set = k => x => setDraft(Object.assign({}, draft, { [k]: x }));
+      const dirty = Object.keys(draft).length > 0;
+      const save = async () => {
+        setBusy(true); setNote('');
+        try {
+          const g = k => val(k);
+          const safe = g('safe') / 100;
+          const ops = [
+            ['safePointRatio', g('auto') ? safe : false],
+            ['nudge', g('nudge') ? { threshold: g('auto') ? safe : D.safe, within: g('within') / 100, step: g('step') / 100 } : false],
+            ['mask', g('mask') ? Object.assign({}, v.mask && typeof v.mask === 'object' ? v.mask : {}, { afterSteps: g('after'), minChars: g('minChars') }) : false],
+            ['bashMaxChars', g('bashOn') ? g('bash') : false],
+            ['summaryHints', g('hints')],
+            ['adaptive', g('adaptive')],
+          ].map(([k, value]) => ({ op: 'set', path: [k], value }));
+          if (!(await form.mutate(ops, form.getSnapshot().revision))) throw new Error('dsh refused the settings');
+          setDraft({}); setNote('Saved.');
+        } catch (e) { setNote('Not saved: ' + ((e && e.message) || e)); }
+        setBusy(false);
+      };
+      return h('div', { className: 'scs' }, h('style', null, SCSS),
+        h('section', { className: 'scs-card' },
+          h('h3', { className: 'scs-h' }, 'When to compact'),
+          h(Row, { label: 'Compact by itself', hint: 'After a finished todo or turn, once usage passes the level below.' },
+            h(Toggle, { on: val('auto'), set: set('auto'), label: 'Compact by itself' })),
+          h(Row, { label: 'Threshold (% of window)', hint: 'Lower = compacts earlier and loses more detail. 70-85 works well for local models.' },
+            h(Num, { value: val('safe'), min: 20, max: 95, set: set('safe'), disabled: !val('auto') })),
+          h(Row, { label: 'Remind the agent', hint: 'Tells the agent when it nears the threshold. It decides whether the time is right.' },
+            h(Toggle, { on: val('nudge'), set: set('nudge'), label: 'Remind the agent' })),
+          h(Row, { label: 'First reminder (% before threshold)', hint: 'Default 15: with a threshold of 80, the first reminder comes at 65.' },
+            h(Num, { value: val('within'), min: 2, max: 50, set: set('within'), disabled: !val('nudge') })),
+          h(Row, { label: 'Repeat every (%)', hint: 'Default 5.' },
+            h(Num, { value: val('step'), min: 1, max: 25, set: set('step'), disabled: !val('nudge') }))),
+        h('section', { className: 'scs-card' },
+          h('h3', { className: 'scs-h' }, 'Save context'),
+          h(Row, { label: 'Hide old tool output', hint: 'Big, old results shrink to a preview. The agent can bring them back.' },
+            h(Toggle, { on: val('mask'), set: set('mask'), label: 'Hide old tool output' })),
+          h(Row, { label: 'Old after (steps)', hint: 'A result counts as old after this many newer steps.' },
+            h(Num, { value: val('after'), min: 1, max: 50, set: set('after'), disabled: !val('mask') })),
+          h(Row, { label: 'Only if bigger than (characters)', hint: 'Smaller results are left alone.' },
+            h(Num, { value: val('minChars'), min: 100, step: 100, set: set('minChars'), disabled: !val('mask') })),
+          h(Row, { label: 'Cut long bash output', hint: 'The full output is saved to a file and the agent is told where.' },
+            h(Toggle, { on: val('bashOn'), set: set('bashOn'), label: 'Cut long bash output' })),
+          h(Row, { label: 'Bash limit (characters)', hint: 'Default 4000.' },
+            h(Num, { value: val('bash'), min: 500, step: 500, set: set('bash'), disabled: !val('bashOn') }))),
+        h('section', { className: 'scs-card' },
+          h('h3', { className: 'scs-h' }, 'Summaries'),
+          h(Row, { label: 'Guide the summary', hint: 'Asks the summarizer to keep goals, decisions, file paths and recall ids.' },
+            h(Toggle, { on: val('hints'), set: set('hints'), label: 'Guide the summary' })),
+          h(Row, { label: 'Learn what to hide', hint: 'Output the agent never recalls is hidden sooner; output it keeps recalling stays visible.' },
+            h(Toggle, { on: val('adaptive'), set: set('adaptive'), label: 'Learn what to hide' }))),
+        dirty || note ? h('div', { className: 'scs-bar' },
+          note ? h('span', { className: note.startsWith('Not') ? 'scs-err' : 'scs-hint' }, note) : null,
+          dirty ? h('button', { type: 'button', className: 'scs-btn', disabled: busy, onClick: () => setDraft({}) }, 'Discard') : null,
+          dirty ? h('button', { type: 'button', className: 'scs-btn primary', disabled: busy, onClick: save }, 'Save') : null) : null);
+    }
+
     function apply(ctx) {
       const style = document.createElement('style');
       style.setAttribute('data-plugin', 'smart-compaction');
@@ -219,10 +322,21 @@ window.__ModuleLoader__.load({
         { name: 'conversation.composer.dock', id: 'smart-compaction-meter', order: 1000, label: 'Context' },
         (props) => h(Meter, props),
       ));
+      // Settings card; skipped quietly where the host has no config forms.
+      if (ctx.configForms) {
+        ctx.effect(() => {
+          const form = ctx.configForms.get(NS);
+          const View = p => (p.view === 'summary' ? null : h(SettingsCard, { form }));
+          return ctx.configForms.whileServed([NS], () => {
+            const off = ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key: NS }, View));
+            return () => off();
+          });
+        }, 'smart-compaction: settings card');
+      }
     }
 
     exports.apply = apply;
-    exports.inject = ['slots'];
+    exports.inject = ['slots', 'configForms'];
     return module.exports;
   },
 });
