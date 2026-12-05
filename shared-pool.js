@@ -68,4 +68,4 @@ export function poolPressure(pool, running, reserve) {
 }
 
 /** Usage fraction at which a chat on a shared pool compacts at ANY step, not just at a safe point. */
-export const SHARED_BACKSTOP_RATIO = 0.9
+export const SHARED_BACKSTOP_RATIO = 0.85
