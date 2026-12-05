@@ -51,33 +51,46 @@ export const inject = ['tools']
  * keys (`prompt`, …) stay legal so hand-edited profiles keep working.
  */
 const off = schema => z.union([z.const(false), schema])
+// Every field is `.volatile()`: dsh builds settings forms from live fields only.
 export const Config = z.object({
-  hardRatio: off(z.number().min(0.5).max(0.98))
+  hardRatio: off(z.number().min(0.5).max(0.98)).volatile()
     .description('Compact at ANY step past this share of the window, even mid-task. Default 0.85; false = off.'),
-  safePointRatio: off(z.number().min(0.2).max(0.95))
+  safePointRatio: off(z.number().min(0.2).max(0.95)).volatile()
     .description('Compact on its own once usage passes this share of the window and a job just finished. Default 0.8; false = never.'),
   nudge: off(z.object({
     threshold: z.number().min(0.2).max(0.95),
     within: z.number().min(0.02).max(0.5),
     step: z.number().min(0.01).max(0.25),
-  }).description('Reminders to the agent as usage nears the threshold. threshold defaults to safePointRatio.'))
-    .description('Reminders to the agent near the threshold. false = off.'),
+  })).volatile().description('Reminders to the agent near the threshold. false = off.'),
   mask: off(z.object({
     afterSteps: z.natural().min(1),
     minChars: z.natural().min(100),
     previewChars: z.natural().min(0),
     batchRatio: z.number().min(0.01).max(0.5),
     dedupeReads: z.boolean(),
-    neverMask: z.array(z.string()),
-  }).description('Hide old tool output.')).description('Hide old, big tool output (recallable). false = never.'),
-  bashMaxChars: off(z.natural().min(500)).description('Cut one bash result longer than this. Default 4000; false = no cap.'),
-  bashCap: z.union([z.const('head-tail'), z.const('errors')]).description('How a long bash result is cut.'),
-  bashCapPatterns: z.string().description('Regex for error lines when bashCap is "errors".'),
-  maxOutputTokens: off(z.natural().min(1024)).description('Reply reserve per request. Default 16384; false = leave as is.'),
-  summaryMaxTokens: off(z.natural().min(1024)).description('Compaction headroom and summary cap. Default 16384; false = leave the engine alone.'),
-  adaptive: z.union([z.boolean(), z.object({ minSamples: z.natural().min(1) })]).description('Learn from recall_output which output is safe to hide sooner.'),
-  summaryHints: z.union([z.boolean(), z.string()]).description('Add a short hint telling the summarizer what to keep. false = off.'),
+    neverMask: z.array(z.string()).default([...MASK_DEFAULTS.neverMask]),
+  })).volatile().description('Hide old, big tool output (recallable). false = never.'),
+  bashMaxChars: off(z.natural().min(500)).volatile().description('Cut one bash result longer than this. Default 4000; false = no cap.'),
+  bashCap: z.union([z.const('head-tail'), z.const('errors')]).volatile().description('How a long bash result is cut.'),
+  bashCapPatterns: z.string().volatile().description('Regex for error lines when bashCap is "errors".'),
+  maxOutputTokens: off(z.natural().min(1024)).volatile().description('Reply reserve per request. Default 16384; false = leave as is.'),
+  summaryMaxTokens: off(z.natural().min(1024)).volatile().description('Compaction headroom and summary cap. Default 16384; false = leave the engine alone.'),
+  adaptive: z.union([z.boolean(), z.object({ minSamples: z.natural().min(1) })]).volatile().description('Learn from recall_output which output is safe to hide sooner.'),
+  summaryHints: z.union([z.boolean(), z.string()]).volatile().description('Add a short hint telling the summarizer what to keep. false = off.'),
 })
+
+/** Plain values of a config whose live fields are `Volatile` references (`.get()`); plain configs pass through. */
+export function snapshot(config) {
+  // Schema keys too: a live field that was unset at load may not be an own key yet.
+  const keys = new Set([...Object.keys(Config.dict ?? {}), ...Object.keys(config ?? {})])
+  const out = {}
+  for (const k of keys) {
+    const v = config?.[k]
+    const value = typeof v?.get === 'function' ? v.get() : v
+    if (value !== undefined) out[k] = value
+  }
+  return out
+}
 
 const DESCRIPTION =
   'Compact older conversation history, only when your current job is finished (e.g. a todo '
@@ -180,6 +193,23 @@ function usageOf(ctx, session) {
  *   - `prompt`: `{ report, dropSections, sections, maxSectionChars, maxContextChars }`.
  */
 export function apply(ctx, config = {}) {
+  // Live settings: a volatile edit remounts the body with fresh values, no dsh restart.
+  // ponytail: per-chat state (shared-pool registry, adaptive stats) resets on a settings change.
+  let live
+  let mounted
+  const mount = () => {
+    const values = snapshot(config)
+    const key = JSON.stringify(values)
+    if (key === mounted) return // some other plugin's live field changed
+    mounted = key
+    live?.dispose()
+    live = ctx.plugin({ name: 'smart-compaction-live', inject: ['tools'], apply: child => body(child, values) })
+  }
+  mount()
+  ctx.on('loader/volatile-update', mount)
+}
+
+function body(ctx, config) {
   // --- 0. shared KV pool (see shared-pool.js) -----------------------------
   // Every chat and subagent in this process, by session id, and whether it is
   // running. WeakRef: a closed chat's session can still be garbage-collected.

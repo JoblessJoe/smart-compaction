@@ -19,6 +19,7 @@ import { capReadText, readRange, supersededReads } from './reads.js'
 import { DEFAULT_SUMMARY_HINTS, SUMMARY_HINTS_SECTION_NAME, trimAssembly, withSummaryHints } from './prompt-trim.js'
 import { originalToolResult, recallToolOutput } from './recall.js'
 import { compactRange } from './compact.js'
+import { snapshot } from './index.js'
 import { nextNudge } from './nudge.js'
 import { poolPressure, sharedWindow, withWindow } from './shared-pool.js'
 import { bigOutputsLine, contextStatusAction, rehydrationHint, splitCurateIds, CURATE_MAX_IDS, pruneRecallLog, RECALL_LOG_MAX_ENTRIES, reapFullOutputDir, FULL_OUTPUT_MAX_AGE_MS, capBashDecision } from './index.js'
@@ -996,5 +997,6 @@ main().catch((error) => {
   assert.equal(nextNudge(b, 70, o, false), undefined, 'mid-task below threshold: silent')
   assert.match(nextNudge(b, 70, o, true), /70%/, 'job boundary below threshold: nudge')
   assert.match(nextNudge(b, 81, o, false), /81%/, 'past threshold nudges anywhere')
+  assert.deepEqual(snapshot({ a: { get: () => 1 }, b: 2, c: { x: 1 } }), { a: 1, b: 2, c: { x: 1 } }, 'snapshot resolves volatile refs')
   console.log('nudge ok')
 }
