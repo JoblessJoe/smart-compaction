@@ -213,7 +213,7 @@ window.__ModuleLoader__.load({
     // ---- Settings card (Plugins -> smart-compaction) ----------------------
     // Fields save through dsh's own config form; a missing key = default.
     const NS = 'smart-compaction';
-    const D = { safe: 0.8, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
+    const D = { safe: 0.8, hard: 0.85, within: 0.15, step: 0.05, after: 4, minChars: 2000, bash: 4000, reply: 16384 };
     const SCSS = `
 .scs{display:flex;flex-direction:column;gap:16px;max-width:620px;color:var(--dsw-alias-label-primary);font-size:14px}
 .scs-card{background:var(--dsw-alias-settings-card-fill);border:1px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl,12px);padding:16px 18px;display:flex;flex-direction:column;gap:14px}
@@ -247,6 +247,7 @@ window.__ModuleLoader__.load({
       // Draft of the flat values the card edits; null = untouched.
       const live = {
         auto: v.safePointRatio !== false, safe: Math.round((typeof v.safePointRatio === 'number' ? v.safePointRatio : D.safe) * 100),
+        hardOn: v.hardRatio !== false, hard: Math.round((typeof v.hardRatio === 'number' ? v.hardRatio : D.hard) * 100),
         nudge: v.nudge !== false, within: Math.round(((v.nudge && v.nudge.within) || D.within) * 100), step: Math.round(((v.nudge && v.nudge.step) || D.step) * 100),
         mask: v.mask !== false, after: (v.mask && v.mask.afterSteps) || D.after, minChars: (v.mask && v.mask.minChars) || D.minChars,
         bashOn: v.bashMaxChars !== false, bash: typeof v.bashMaxChars === 'number' ? v.bashMaxChars : D.bash,
@@ -265,6 +266,7 @@ window.__ModuleLoader__.load({
           const safe = g('safe') / 100;
           const ops = [
             ['safePointRatio', g('auto') ? safe : false],
+            ['hardRatio', g('hardOn') ? g('hard') / 100 : false],
             ['nudge', g('nudge') ? { threshold: g('auto') ? safe : D.safe, within: g('within') / 100, step: g('step') / 100 } : false],
             ['mask', g('mask') ? Object.assign({}, v.mask && typeof v.mask === 'object' ? v.mask : {}, { afterSteps: g('after'), minChars: g('minChars') }) : false],
             ['bashMaxChars', g('bashOn') ? g('bash') : false],
@@ -283,6 +285,10 @@ window.__ModuleLoader__.load({
             h(Toggle, { on: val('auto'), set: set('auto'), label: 'Compact by itself' })),
           h(Row, { label: 'Threshold (% of window)', hint: 'Lower = compacts earlier and loses more detail. 70-85 works well for local models.' },
             h(Num, { value: val('safe'), min: 20, max: 95, set: set('safe'), disabled: !val('auto') })),
+          h(Row, { label: 'Emergency compaction', hint: 'Compacts at any step, even mid-task, so the chat never fills up.' },
+            h(Toggle, { on: val('hardOn'), set: set('hardOn'), label: 'Emergency compaction' })),
+          h(Row, { label: 'Emergency level (% of window)', hint: 'Keep it above the threshold. Default 85.' },
+            h(Num, { value: val('hard'), min: 50, max: 98, set: set('hard'), disabled: !val('hardOn') })),
           h(Row, { label: 'Remind the agent', hint: 'Tells the agent when it nears the threshold. It decides whether the time is right.' },
             h(Toggle, { on: val('nudge'), set: set('nudge'), label: 'Remind the agent' })),
           h(Row, { label: 'First reminder (% before threshold)', hint: 'Default 15: with a threshold of 80, the first reminder comes at 65.' },
