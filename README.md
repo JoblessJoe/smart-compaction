@@ -106,7 +106,7 @@ Four tools: `compact_now` and `context_status` are no-argument, `curate` takes i
   `compactRegion()` path as `compact_now`.
 - Compaction keeps the newest ~16% of the window verbatim (the engine's own `retainRatio`), so
   the model doesn't have to re-read what it was just working on.
-- dsh's own 90% backstop (compaction-basic `thresholdRatio`) stays as the last resort; this just gets there first, at a clean boundary.
+- dsh's own 85% backstop (compaction-basic `thresholdRatio`) stays as the last resort; this just gets there first, at a clean boundary.
 - A failure here never breaks the turn. It logs a warning and the backstop takes over.
 - Tune or turn it off in your profile's `cordis.patch.yml`:
 
@@ -203,7 +203,7 @@ chats running at the same time fill it together, and when it overflows every run
   and the big chat compacts to make room. Idle chats don't count.
 - Every running chat also keeps room for its reply or a compaction summary (the larger of
   `maxOutputTokens` and `summaryMaxTokens`).
-- On a shared pool the plugin compacts at **any** step past 90% of that share, not only at safe
+- On a shared pool the plugin compacts at **any** step past 85% of that share, not only at safe
   points: dsh's own trigger only knows the whole pool and would fire far too late.
 - `context_status` reports the share. Overflow errors still reach dsh's own overflow recovery if
   the adapter maps them to `CONTEXT_WINDOW_EXCEEDED`.
